@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }} # main runs finish or queue
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }} # running main runs finish; one newer run may queue
 permissions: {}
 defaults:
   run:
