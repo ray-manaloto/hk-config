@@ -19,7 +19,7 @@ node = "26.13.1"
 
 [settings]
 lockfile = true
-lockfile_platforms = ["linux-x64", "macos-arm64"]
+lockfile_platforms = ["linux-arm64", "linux-x64", "macos-arm64"]
 
 [task_config]
 includes = ["tasks.toml"]
