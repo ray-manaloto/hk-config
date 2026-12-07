@@ -1,8 +1,8 @@
 /// Shared hk step helpers for ray-manaloto projects (derived from risu729/hk-config, MIT).
 module raymanaloto.hk.helpers
 
-import "package://github.com/jdx/hk/releases/download/v2.15.0/hk@2.15.0#/Builtins.pkl"
-import "package://github.com/jdx/hk/releases/download/v2.15.0/hk@2.15.0#/Config.pkl"
+import "hk:/Builtins.pkl"
+import "hk:/Config.pkl"
 
 /// YAML lockfiles matched by yamlfmt/yamllint globs — formatters/linters have no built-in ignore.
 yamlLockExcludes: List<String> = List("pnpm-lock.yaml", "aube-lock.yaml")
@@ -215,7 +215,14 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
     hk = new Config.Group {
       steps {
         ["hk-validate"] = Builtins.hk_validate
-        ["pkl"] = Builtins.pkl
+        ["pkl"] = (Builtins.pkl) {
+          // Plain `pkl` can't resolve `hk:` imports on its own; have it start `hk read`
+          // as the external module reader for them.
+          check = new Config.CommandSpec {
+            command = "pkl eval --external-module-reader 'hk=hk read' {{ files }} >/dev/null"
+            effect = "write"
+          }
+        }
         ["pkl-format"] = Builtins.pkl_format
       }
     }
