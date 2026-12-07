@@ -23,3 +23,17 @@ lockfile_platforms = ["linux-arm64", "linux-x64", "macos-arm64"]
 
 [task_config]
 includes = ["tasks.toml"]
+
+# Shared validate contract (same gate in all six ray-manaloto repos): config validity lives in
+# doctor checks, so `mise doctor project` enforces it in CI (`mise run validate`) and at pre-push.
+[doctor.checks.hk-validate]
+description = "hk.pkl evaluates cleanly with zero warnings"
+timeout = "60s"
+run = "hk validate --deny-warnings"
+hint = "Run `hk validate --deny-warnings` to see the errors or warnings."
+
+[doctor.checks.mise-lock-check]
+description = "mise.lock satisfies `mise install --locked` (offline, writes nothing)"
+timeout = "60s"
+run = "mise lock --check"
+hint = "Run `mise lock` and commit mise.lock."
