@@ -31,7 +31,7 @@ jobs:
         with:
           version: 2026.12.4
       - name: Run hk check and the step tests
-        run: mise run check --lint
+        run: mise run check --lint --github-annotations
         env:
           GITHUB_TOKEN: ${{ github.token }}
   ci-check:

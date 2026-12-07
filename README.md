@@ -154,7 +154,9 @@ is fixed.
 ### Profiles (`flaky`)
 
 The `lychee` step sets `profiles = List("flaky")`, so it is skipped unless you pass
-`--profile flaky` (or `mise run check --flaky` / `--lint --flaky`).
+`--profile flaky` (or `mise run check --flaky` / `--lint --flaky`). In CI, `--github-annotations`
+(hk 2.15.0+) turns findings into inline pull request annotations and a job summary; local runs
+leave it off so the terminal shows no `::error` lines.
 
 ```toml
 # tasks.toml
@@ -162,12 +164,14 @@ The `lychee` step sets `profiles = List("flaky")`, so it is skipped unless you p
 usage = '''
 flag "--lint" help="Run hk check instead of fix"
 flag "--flaky" help="Also enable hk flaky profile (lychee)"
+flag "--github-annotations" help="Print GitHub Actions annotations and a job summary (CI only)"
 '''
 run = """
 hk \
   {% if usage.flaky %}--profile flaky {% endif %}\
   {% if usage.lint %}check{% else %}fix{% endif %} \
-  --all --no-progress --no-fail-fast
+  --all --no-progress --no-fail-fast\
+  {% if usage.github_annotations %} --github-annotations{% endif %}
 """
 description = "Run hk linters and formatters."
 ```
@@ -179,13 +183,13 @@ jobs:
     steps:
       - name: Run check
         if: github.event_name != 'schedule'
-        run: mise run check --lint
+        run: mise run check --lint --github-annotations
         env:
           GITHUB_TOKEN: ${{ github.token }}
 
       - name: Run flaky check
         if: github.event_name == 'schedule'
-        run: mise run check --lint --flaky
+        run: mise run check --lint --flaky --github-annotations
         env:
           GITHUB_TOKEN: ${{ github.token }}
 ```
