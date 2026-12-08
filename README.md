@@ -10,7 +10,21 @@ For how to extend the catalog, see upstream's [AGENTS.md](https://github.com/ris
 
 ## Usage
 
-Use the latest hk. Replace `<version>` with an hk-config release tag or commit.
+Use hk 2.15.0 or newer. Replace `<version>` with an hk-config release tag or commit.
+
+`presets.pkl` and `helpers.pkl` load hk's schema through `hk:/Config.pkl` and `hk:/Builtins.pkl`,
+which the running hk serves from its own binary, so the schema follows the installed hk and no hk
+version is pinned here. hk 2.14.0 and older can't read `hk:` modules. If your `hk.pkl` imports
+hk's modules itself, use the same `hk:` URIs: a `package://` import gives a different `Config`
+type and the steps from this preset fail to type-check against it.
+
+```pkl
+import "hk:/Builtins.pkl" // only if you reference Builtins.* yourself
+```
+
+pkl-lsp 0.9.0 and older can't resolve `hk:` imports, so editor completion and type checking stop
+working for these files. Plain `pkl eval` needs `--external-module-reader 'hk=hk read'` (the `pkl`
+step below passes it) or a `PklProject` that registers `hk read`.
 
 ```pkl
 amends "https://raw.githubusercontent.com/ray-manaloto/hk-config/<version>/presets.pkl"
@@ -204,7 +218,8 @@ jobs:
 ### Updating
 
 Extend [`renovate-config`](https://github.com/ray-manaloto/renovate-config) in your repo — it bumps
-`presets.pkl` and `helpers.pkl` URL tags in `hk.pkl`.
+`presets.pkl` and `helpers.pkl` URL tags in `hk.pkl`. hk's own schema needs no bump: it comes
+from the installed hk, so updating hk (for example the mise pin) updates it.
 
 ## Layout
 
