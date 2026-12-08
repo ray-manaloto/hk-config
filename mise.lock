@@ -2,6 +2,46 @@
 
 lockfile_version = 4
 
+[[tools.bun]]
+version = "1.4.5"
+backend = "core:bun"
+specifiers = ["1.4.5"]
+
+[tools.bun."platforms.linux-arm64"]
+checksum = "sha256:18656a3bf0ea5641f5796ae4213b75255579a70a0fded2f337933785568cdf84"
+url = "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-aarch64.zip"
+url_api = "https://api.github.com/repos/oven-sh/bun/releases/assets/766782468"
+
+[tools.bun."platforms.linux-arm64-musl"]
+checksum = "sha256:d655765d3a0c0fdf707e27c7aa1a4f2c84f1bbc1f759db7e6e3d3c5be414396c"
+url = "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-aarch64-musl.zip"
+url_api = "https://api.github.com/repos/oven-sh/bun/releases/assets/766782668"
+
+[tools.bun."platforms.linux-x64"]
+checksum = "sha256:94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb"
+url = "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-x64.zip"
+url_api = "https://api.github.com/repos/oven-sh/bun/releases/assets/766782581"
+
+[tools.bun."platforms.linux-x64-baseline"]
+checksum = "sha256:dcb23a18a1c2fff12d57bcef696dbbb42eb67fde29f43816ecb595459a24c463"
+url = "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-x64-baseline.zip"
+url_api = "https://api.github.com/repos/oven-sh/bun/releases/assets/766783535"
+
+[tools.bun."platforms.linux-x64-musl"]
+checksum = "sha256:9b6bdba1fa0914b6adfe48e4438212e2c106d9199b77ba642a9b8a3968a49a59"
+url = "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-x64-musl.zip"
+url_api = "https://api.github.com/repos/oven-sh/bun/releases/assets/766782734"
+
+[tools.bun."platforms.linux-x64-musl-baseline"]
+checksum = "sha256:96fb94108eed872ff623ed39007d6b5699a83a5d0086fcfba84921c18145e3e6"
+url = "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-x64-musl-baseline.zip"
+url_api = "https://api.github.com/repos/oven-sh/bun/releases/assets/766783603"
+
+[tools.bun."platforms.macos-arm64"]
+checksum = "sha256:b5d6bc2e13caf14e57c89661e89efd073ff16165b41bfe43882616410609cd10"
+url = "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-darwin-aarch64.zip"
+url_api = "https://api.github.com/repos/oven-sh/bun/releases/assets/766782467"
+
 [[tools.ghalint]]
 version = "1.6.0"
 backend = "aqua:suzuki-shunsuke/ghalint"
@@ -46,6 +86,48 @@ provenance = "github-attestations"
 checksum = "sha256:dceba1a84b01dd100f96fba9aed376733307cd6972c69c20af5258db0f33d446"
 url = "https://github.com/agent-sh/agnix/releases/download/v0.65.1/agnix-aarch64-apple-darwin.tar.gz"
 url_api = "https://api.github.com/repos/agent-sh/agnix/releases/assets/842784615"
+provenance = "github-attestations"
+
+[[tools."github:github/gh-actions-lock"]]
+version = "0.5.1"
+backend = "github:github/gh-actions-lock"
+specifiers = ["0.5.1"]
+
+[tools."github:github/gh-actions-lock".options]
+asset_pattern = "linux-arm64"
+
+[tools."github:github/gh-actions-lock"."platforms.linux-arm64"]
+checksum = "sha256:b51f0ba96784950bf945272c7e0d3f9fb4c53d378b37070f8eb6cdbe71b190a8"
+url = "https://github.com/github/gh-actions-lock/releases/download/v0.5.1/linux-arm64"
+url_api = "https://api.github.com/repos/github/gh-actions-lock/releases/assets/769472040"
+provenance = "github-attestations"
+
+[[tools."github:github/gh-actions-lock"]]
+version = "0.5.1"
+backend = "github:github/gh-actions-lock"
+specifiers = ["0.5.1"]
+
+[tools."github:github/gh-actions-lock".options]
+asset_pattern = "linux-amd64"
+
+[tools."github:github/gh-actions-lock"."platforms.linux-x64"]
+checksum = "sha256:94009f287cfcc046ff371824824c203a8a44c981ca2dac344052744897c29c3a"
+url = "https://github.com/github/gh-actions-lock/releases/download/v0.5.1/linux-amd64"
+url_api = "https://api.github.com/repos/github/gh-actions-lock/releases/assets/769472046"
+provenance = "github-attestations"
+
+[[tools."github:github/gh-actions-lock"]]
+version = "0.5.1"
+backend = "github:github/gh-actions-lock"
+specifiers = ["0.5.1"]
+
+[tools."github:github/gh-actions-lock".options]
+asset_pattern = "darwin-arm64"
+
+[tools."github:github/gh-actions-lock"."platforms.macos-arm64"]
+checksum = "sha256:223fa3e843a560a23964a5d0e037f500ad42b4e0c57b995f1ec99766355ae11e"
+url = "https://github.com/github/gh-actions-lock/releases/download/v0.5.1/darwin-arm64"
+url_api = "https://api.github.com/repos/github/gh-actions-lock/releases/assets/769471972"
 provenance = "github-attestations"
 
 [[tools.hk]]

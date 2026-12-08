@@ -5,6 +5,8 @@ min_version = "2026.12.5"
 
 [tools]
 hk = "2.16.0"
+# test deps for the bun and gh-actions-lock catalog entries (tests/hk.pkl)
+bun = "1.4.5"
 pkl = "0.33.1"
 jactionlint = "v2.7.1"
 ghalint = "1.6.0"
@@ -13,6 +15,7 @@ zizmor = "1.33.1"
 shellcheck = "0.12.0"
 lychee = "0.24.2"
 "github:agent-sh/agnix" = "v0.65.1"
+"github:github/gh-actions-lock" = { version = "0.5.1", rename_exe = "gh-actions-lock", platforms = { macos-arm64 = { asset_pattern = "darwin-arm64" }, linux-arm64 = { asset_pattern = "linux-arm64" }, linux-x64 = { asset_pattern = "linux-amd64" } } }
 # required for npm:semantic-release
 node = "26.14.0"
 "npm:semantic-release" = "26.0.2"

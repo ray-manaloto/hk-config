@@ -200,6 +200,15 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
     }
   )
   let (
+    bun = new Config.Group {
+      steps {
+        ["bun-fmt"] = Builtins.bun_fmt
+        ["bun-check"] = Builtins.bun_check
+        ["bun-test"] = Builtins.bun_test
+      }
+    }
+  )
+  let (
     mise = new Config.Group {
       steps {
         ["mise-fmt"] = Builtins.mise
@@ -273,8 +282,11 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
   )
     new {
       ["github-actions"] = githubActions
+      // Standalone (not in the group): needs an actions.lock in the repo.
+      ["gh-actions-lock"] = Builtins.gh_actions_lock
       ["shell"] = shell
       ["rust"] = rust
+      ["bun"] = bun
       ["oxlint"] = (Builtins.ox_lint) {
         // Builtin `--deny-warnings`; also fail on stale `oxlint-ignore` directives.
         // Oxlint does not lint CSS/HTML — see https://oxc.rs/docs/guide/usage/linter.html
@@ -318,6 +330,9 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
         profiles = List("flaky")
       }
       ["hygiene"] = hygiene
+      // Working-tree scan by default. Pre-push leak steps amend it with
+      // `scan = "commits"` so hk scans the pushed commits (refs from the hook)
+      // instead; see dotfiles-v2 for the stdin/ref-range wiring.
       ["betterleaks"] = Builtins.betterleaks
       ["tsc"] = Builtins.tsc
       ["hk"] = hk
@@ -424,7 +439,7 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
 /// Group keys searched when [pick] names a step that is not a top-level catalog key.
 /// Add new groups here when introducing a catalog group.
 local const catalogGroupNames =
-  List("github-actions", "shell", "rust", "tombi", "rumdl", "yaml", "mise", "hygiene", "hk")
+  List("github-actions", "shell", "rust", "bun", "tombi", "rumdl", "yaml", "mise", "hygiene", "hk")
 
 /// Resolve a step name from inside a catalog group (not a top-level pick key).
 function findCatalogStep(
@@ -470,7 +485,48 @@ function pick(names: Listing<String>): Mapping<String, Config.Step | Config.Grou
     else
       base
 
+local function withCleanGitEnv(step: Config.Step): Config.Step = (step) { clean_git_env = true }
+
+local function cleanGitEnvGroup(group: Config.Group): Config.Group = (group) {
+  // Assignment (not a `steps {}` for-generator): hk's evaluator loses the
+  // `Config` type name inside amended object bodies (risu729/hk-config#124).
+  steps =
+    group.steps.fold(
+      new Mapping<String, Config.Step> {},
+      (acc, name, step) -> (acc) { [name] = withCleanGitEnv(step) },
+    )
+}
+
+local function cleanGitEnvEntry(entry: Config.Step | Config.Group): Config.Step | Config.Group =
+  if (entry is Config.Group)
+    cleanGitEnvGroup(entry as Config.Group)
+  else
+    withCleanGitEnv(entry as Config.Step)
+
+/// Set hk 2.16's step option `clean_git_env` on every entry, so hk clears git's
+/// repository-local environment (`GIT_DIR`, `GIT_INDEX_FILE`, ...) before running
+/// each step. Use it for steps that create scratch git repositories or run git
+/// fixtures instead of embedding `unset $(git rev-parse --local-env-vars)` in the
+/// step command:
+///
+/// ```
+/// steps = cleanGitEnvSteps(helpers.pick(new Listing { "..." }))
+/// ```
+///
+/// Groups are handled one level deep (the catalog's depth).
+function cleanGitEnvSteps(
+  entries: Mapping<String, Config.Step | Config.Group>,
+): Mapping<String, Config.Step | Config.Group> =
+  entries.fold(
+    new Mapping<String, Config.Step | Config.Group> {},
+    (acc, name, entry) -> (acc) { [name] = cleanGitEnvEntry(entry) },
+  )
+
 /// Build explicit check, fix, and pre-commit hooks for picked steps.
+///
+/// Opt into step-level git env cleanup with
+/// `standardHooks(cleanGitEnvSteps(picked))`; steps that inspect the real index
+/// keep git's environment by default.
 function standardHooks(
   picked: Mapping<String, Config.Step | Config.Group>,
 ): Mapping<String, Config.Hook> = new {

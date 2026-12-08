@@ -10,7 +10,24 @@ For how to extend the catalog, see upstream's [AGENTS.md](https://github.com/ris
 
 ## Usage
 
-Use the latest hk. Replace `<version>` with an hk-config release tag or commit.
+Use hk 2.16.0 or newer (`presets.pkl` sets `min_hk_version`). Replace `<version>` with an
+hk-config release tag or commit.
+
+`presets.pkl` and `helpers.pkl` load hk's schema through `hk:/Config.pkl` and `hk:/Builtins.pkl`,
+which the running hk serves from its own binary, so the schema follows the installed hk and no hk
+version is pinned in these files.
+
+If your `hk.pkl` imports hk's modules itself, use the same `hk:` URIs: a `package://` import gives a
+different `Config` type and the steps from this preset fail to type-check against it.
+
+```pkl
+import "hk:/Builtins.pkl" // only if you reference Builtins.* yourself
+```
+
+pkl-lsp 0.9.0 and older can't resolve `hk:` imports, so editor completion and type checking stop
+working for these files; keep a `package://` pin in your own imports if you need the LSP. Plain
+`pkl eval` needs `--external-module-reader hk='hk read'` (hk 2.16's `pkl` builtin passes it
+automatically) or a `PklProject` that registers `hk read`.
 
 ```pkl
 amends "https://raw.githubusercontent.com/ray-manaloto/hk-config/<version>/presets.pkl"
@@ -64,6 +81,7 @@ helpers.pick(new Listing {
 | `github-actions` | `jactionlint`, `pinact`, `ghalint`, `ghalint-action`, `zizmor` |
 | `shell` | `shfmt`, `shellcheck` |
 | `rust` | `clippy`, `rustfmt`, `cargo-deny` |
+| `bun` | `bun-fmt`, `bun-check`, `bun-test` |
 | `tombi` | `tombi`, `tombi-format` |
 | `rumdl` | `rumdl`, `rumdl-format` |
 | `yaml` | `yamllint`, `yamlfmt` |
@@ -82,11 +100,15 @@ All pickable step keys and the **mise tools** to install for each (`hk install -
 | `ghalint` | `ghalint` |
 | `ghalint-action` | `ghalint` |
 | `zizmor` | `zizmor` |
+| `gh-actions-lock` | `github:github/gh-actions-lock` |
 | `shfmt` | `shfmt` |
 | `shellcheck` | `shellcheck` |
 | `clippy` | `cargo` |
 | `rustfmt` | `cargo` |
 | `cargo-deny` | `cargo-deny` |
+| `bun-fmt` | `bun` |
+| `bun-check` | `bun` |
+| `bun-test` | `bun` |
 | `mise-fmt` | `mise` |
 | `mise-tasks` | `mise` |
 | `hk-validate` | `hk` |
@@ -198,13 +220,23 @@ jobs:
   from a probe. Diff probes still run in fix mode; list probes also run when staging fixes.
 - Picking `hygiene` rejects destroyed symlinks, submodules, and shebang scripts
   without executable permissions. Pick individual checks if a repo intentionally allows these.
+- `helpers.cleanGitEnvSteps(picked)` sets hk 2.16's `clean_git_env` on every step, so hk clears
+  git's repository-local environment (`GIT_DIR`, `GIT_INDEX_FILE`, ...) before running it. Use it
+  for steps that create scratch git repositories or run git-fixture tests instead of embedding
+  `unset $(git rev-parse --local-env-vars)` in the step command. Off by default: steps that inspect
+  the real index keep git's environment.
+- `betterleaks` scans working-tree files by default. Pre-push steps amend it with
+  `scan = "commits"` to scan pushed commits instead (refs come from the hook).
+- `gh-actions-lock` is standalone, not part of the `github-actions` group: it fails until the repo
+  has an `actions.lock`, so only pick it once you adopt the lockfile.
 - Avoid `local steps` when amending the schema; use a distinct name such as `workerSteps`
   until the [evaluator name-resolution bug](https://github.com/risu729/hk-config/issues/124) is fixed.
 
 ### Updating
 
 Extend [`renovate-config`](https://github.com/ray-manaloto/renovate-config) in your repo — it bumps
-`presets.pkl` and `helpers.pkl` URL tags in `hk.pkl`.
+`presets.pkl` and `helpers.pkl` URL tags in `hk.pkl`. hk's own schema needs no bump: it comes from
+the installed hk, so updating hk (for example the mise pin) updates it.
 
 ## Layout
 
