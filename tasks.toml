@@ -18,3 +18,9 @@ description = "Run hk linters and formatters."
 [test]
 description = "Test the custom jactionlint policy and diagnostics in temporary fixtures."
 run = "hk --cd tests test"
+
+[validate]
+depends = ["test"]
+description = "Repo validity gate: step tests, hk check --all, then mise doctor project. CI and pre-push run this same gate."
+# The scope applies to doctor only, so it does not leak into the steps and tests hk runs.
+run = ["hk check --all --no-progress --no-fail-fast", "DOTFILES_DOCTOR_SCOPE=repo mise doctor project"]

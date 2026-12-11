@@ -12,7 +12,8 @@ local picked =
     "lychee"
   })
 
-steps = (picked) {
+/// The check set: the implicit check, fix and pre-commit hooks, and pre-push, all run these steps.
+local checkSteps = (picked) {
   ["hk-validate"] = (picked["hk-validate"]) {
     glob =
       List(
@@ -23,5 +24,16 @@ steps = (picked) {
         "presets.pkl",
         "helpers.pkl",
       )
+  }
+}
+
+steps = checkSteps
+
+// Same gate everywhere: pre-push runs the same steps as `hk check --all`. On hosts with the
+// dotfiles-v2 global git hooks, pre-push also runs `mise doctor project` (repo scope), so a
+// push passes the same gate as `mise run validate` in CI.
+hooks {
+  ["pre-push"] {
+    steps = checkSteps
   }
 }

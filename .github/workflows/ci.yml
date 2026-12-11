@@ -30,8 +30,8 @@ jobs:
         uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
           version: 2026.12.6
-      - name: Run hk check and the step tests
-        run: mise run check --lint
+      - name: Run the validate gate (step tests, hk check, mise doctor project)
+        run: mise run validate
         env:
           GITHUB_TOKEN: ${{ github.token }}
   ci-check:
