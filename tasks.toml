@@ -6,12 +6,14 @@ depends = ["test"]
 usage = '''
 flag "--lint" help="Run hk check instead of fix"
 flag "--flaky" help="Also enable hk flaky profile (lychee)"
+flag "--github-annotations" help="Print GitHub Actions annotations and a job summary (CI only)"
 '''
 run = """
 hk \
   {% if usage.flaky %}--profile flaky {% endif %}\
   {% if usage.lint %}check{% else %}fix{% endif %} \
-  --all --no-progress --no-fail-fast
+  --all --no-progress --no-fail-fast\
+  {% if usage.github_annotations %} --github-annotations{% endif %}
 """
 description = "Run hk linters and formatters."
 
