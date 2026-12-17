@@ -1,10 +1,10 @@
 # ref: https://mise.jdx.dev/configuration.html
 #:schema https://mise.jdx.dev/schema/mise.json
 
-min_version = "2026.12.9"
+min_version = "2026.12.10"
 
 [tools]
-hk = "2.16.0"
+hk = "2.17.0"
 # test deps for the bun and gh-actions-lock catalog entries (tests/hk.pkl)
 bun = "1.4.5"
 pkl = "0.33.1"
