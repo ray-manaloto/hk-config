@@ -6,12 +6,12 @@ import "../helpers.pkl"
 local const workflow = ".github/workflows/ci.yml"
 local const lockfile = ".github/workflows/actions.lock"
 
-// Upstream owns builtin coverage; test only our stricter jactionlint policy and custom steps.
+// Upstream owns builtin coverage; test only our stricter arbitre policy and custom steps.
 // The catalog entries added for consumers carry one explicit-`files` smoke test each: hk's
 // git-aware file filter drops upstream fixtures written to a tmpdir inside a git checkout.
 local const picked =
   helpers.pick(new Listing {
-    "jactionlint"
+    "arbitre"
     "agnix"
     "bun-check"
     "gh-actions-lock"

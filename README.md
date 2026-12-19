@@ -10,7 +10,7 @@ For how to extend the catalog, see upstream's [AGENTS.md](https://github.com/ris
 
 ## Usage
 
-Use hk 2.16.0 or newer (`presets.pkl` sets `min_hk_version`). Replace `<version>` with an
+Use hk 2.18.0 or newer (`presets.pkl` sets `min_hk_version`). Replace `<version>` with an
 hk-config release tag or commit.
 
 `presets.pkl` and `helpers.pkl` load hk's schema through `hk:/Config.pkl` and `hk:/Builtins.pkl`,
@@ -63,7 +63,7 @@ helpers.pick(new Listing { "hk" })  // hk-validate, pkl, pkl-format
 ```pkl
 helpers.pick(new Listing {
   "hk-validate"   // not pkl / pkl-format
-  "jactionlint"  // not the whole github-actions group
+  "arbitre"  // not the whole github-actions group
 })
 ```
 
@@ -78,7 +78,7 @@ helpers.pick(new Listing {
 
 | Key | Steps |
 | --- | --- |
-| `github-actions` | `jactionlint`, `pinact`, `ghalint`, `ghalint-action`, `zizmor` |
+| `github-actions` | `arbitre`, `pinact`, `ghalint`, `ghalint-action`, `zizmor` |
 | `shell` | `shfmt`, `shellcheck` |
 | `rust` | `clippy`, `rustfmt`, `cargo-deny` |
 | `bun` | `bun-fmt`, `bun-check`, `bun-test` |
@@ -95,7 +95,7 @@ All pickable step keys and the **mise tools** to install for each (`hk install -
 
 | Step | mise tools |
 | --- | --- |
-| `jactionlint` | `jactionlint`, `shellcheck` |
+| `arbitre` | `arbitre`, `shellcheck` |
 | `pinact` | `pinact` |
 | `ghalint` | `ghalint` |
 | `ghalint-action` | `ghalint` |
@@ -145,11 +145,23 @@ Step options, override reasons, and CLI flags live in [`helpers.pkl`](helpers.pk
 
 ### GitHub Actions linting
 
-The `jactionlint` step runs the `pedantic` profile to check workflow syntax,
+The `arbitre` step (hk's `Builtins.arbitre`, amended) runs the `pedantic` profile to check workflow syntax,
 expressions, security, and policy, including current GitHub runner labels. Every
 reported severity fails the check (`--strict-exit`). It is check-only and preserves
 the strict shellcheck options. The `github-actions` group also runs `zizmor --pedantic`
 for security audits, with `pinact` before the ghalint and zizmor steps.
+
+### Migrating from 2.x (jactionlint renamed to arbitre)
+
+jdx's `jactionlint` was renamed `arbitre`; the 3.0 preset follows it and requires hk 2.18.0 or newer
+with `arbitre` 3.1.0 on PATH.
+
+- Replace the step key `"jactionlint"` with `"arbitre"` in `helpers.pick(...)`. Picking the
+  `github-actions` group needs no change. Picking `"jactionlint"` now fails at eval with a message
+  naming the new key; that guard is removed in 4.0.
+- Drop `jactionlint` from your mise tools and install `arbitre`.
+- Secret scans: use `betterleaks` from this catalog (hk's builtin runs `betterleaks fs`, since
+  betterleaks 2 removed `dir`) instead of a hand-written `betterleaks dir ...` step.
 
 ### Repo-specific overrides
 
