@@ -6,7 +6,7 @@ min_version = "2026.12.12"
 [tools]
 hk = "2.17.0"
 # test deps for the bun and gh-actions-lock catalog entries (tests/hk.pkl)
-bun = "1.4.5"
+bun = "1.5.0"
 pkl = "0.33.2"
 jactionlint = "v2.7.2"
 ghalint = "1.6.0"
