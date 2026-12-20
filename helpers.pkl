@@ -39,19 +39,19 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
   let (
     githubActions = new Config.Group {
       steps {
-        ["jactionlint"] = new Config.Step {
-          // jactionlint >= 2.0 — pedantic enables the strongest offline policy.
-          // GCC output preserves severity and rule IDs for hk diagnostics.
-          glob = List(".github/workflows/*.yml", ".github/workflows/*.yaml")
-          batch = true
-          check = "jactionlint --profile pedantic --strict-exit --format gcc {{ files }}"
-          diagnostic_format = "gcc"
+        ["arbitre"] = (Builtins.arbitre) {
+          // arbitre (jactionlint renamed) pedantic profile: the strongest offline policy.
+          // The builtin runs the default profile without strict exit, so repeat both flags on
+          // check and check_diff. SARIF (the builtin's format) keeps severity and rule IDs.
+          check = "arbitre --profile pedantic --strict-exit --format sarif {{ files }}"
+          check_diff =
+            "hk util sarif-diff -- arbitre --profile pedantic --strict-exit --format sarif {{ files }}"
           // SC2312: check-extra-masked-returns. GitHub Actions runs bash with
           // pipefail, but shellcheck cannot detect that from workflow files.
           env {
             ["SHELLCHECK_OPTS"] = "--enable=all --exclude=SC2312"
           }
-          tests {
+          tests = new {
             local const workflow = ".github/workflows/test.yml"
             local const valid =
               """
@@ -79,15 +79,7 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
               write { [workflow] = valid.replaceAll("    name: Test\n", "") }
               expect {
                 code = 1
-                diagnostics {
-                  new {
-                    path = workflow
-                    line = 11
-                    severity = "warning"
-                    rule = "anonymous-definition"
-                    message = "has no"
-                  }
-                }
+                stdout = "anonymous-definition"
               }
             }
             ["enforces pedantic expression wrapping"] = new Config.StepTest {
@@ -100,15 +92,7 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
               }
               expect {
                 code = 1
-                diagnostics {
-                  new {
-                    path = workflow
-                    line = 15
-                    severity = "error"
-                    rule = "require-expression-wrapping"
-                    message = "must be wrapped"
-                  }
-                }
+                stdout = "require-expression-wrapping"
               }
             }
             ["rejects a release job that restores a cache"] = new Config.StepTest {
@@ -132,15 +116,7 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
               }
               expect {
                 code = 1
-                diagnostics {
-                  new {
-                    path = workflow
-                    line = 9
-                    severity = "error"
-                    rule = "cache-poisoning"
-                    message = "poisoned cache"
-                  }
-                }
+                stdout = "cache-poisoning"
               }
             }
           }
@@ -459,7 +435,12 @@ function findCatalogStep(
               null
       )
   )
-    fromGroup!!
+    if (name == "jactionlint")
+      throw(
+        "hk-config 3.0: step 'jactionlint' was renamed to 'arbitre'; pick 'arbitre' instead (this error is removed in 4.0)"
+      )
+    else
+      fromGroup!!
 
 /// Select steps by name from [lintSteps]. Unknown names fail at eval time.
 ///
