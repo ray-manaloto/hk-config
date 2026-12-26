@@ -86,26 +86,26 @@ url_api = "https://api.github.com/repos/suzuki-shunsuke/ghalint/releases/assets/
 provenance = "cosign"
 
 [[tools."github:agent-sh/agnix"]]
-version = "0.66.2"
+version = "0.67.0"
 backend = "github:agent-sh/agnix"
-specifiers = ["v0.66.2"]
+specifiers = ["v0.67.0"]
 
 [tools."github:agent-sh/agnix"."platforms.linux-arm64"]
-checksum = "sha256:7a14d073bf241c35b97d3b28e295faa31c0f834e78927236bcfd826fe4b9f016"
-url = "https://github.com/agent-sh/agnix/releases/download/v0.66.2/agnix-aarch64-unknown-linux-gnu.tar.gz"
-url_api = "https://api.github.com/repos/agent-sh/agnix/releases/assets/901846098"
+checksum = "sha256:583d90fc5979594d9134a65d6d17647e17fe898a373281a296fe4c2030dd7ce9"
+url = "https://github.com/agent-sh/agnix/releases/download/v0.67.0/agnix-aarch64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/agent-sh/agnix/releases/assets/937350378"
 provenance = "github-attestations"
 
 [tools."github:agent-sh/agnix"."platforms.linux-x64"]
-checksum = "sha256:d70ee23c2be12a78137d8ba8bf6188e2deaf1cef44abb3a8d87236932a7772c3"
-url = "https://github.com/agent-sh/agnix/releases/download/v0.66.2/agnix-x86_64-unknown-linux-gnu.tar.gz"
-url_api = "https://api.github.com/repos/agent-sh/agnix/releases/assets/901846093"
+checksum = "sha256:84ecd7cf77cfb929787322c902ce0687d44172e50f269aff5b0d5c808563d4d7"
+url = "https://github.com/agent-sh/agnix/releases/download/v0.67.0/agnix-x86_64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/agent-sh/agnix/releases/assets/937350400"
 provenance = "github-attestations"
 
 [tools."github:agent-sh/agnix"."platforms.macos-arm64"]
-checksum = "sha256:9f67316d5c54c15bc18fe2ecd37e4ad49bf53a427f76413c8bf1bb68dc66b9b8"
-url = "https://github.com/agent-sh/agnix/releases/download/v0.66.2/agnix-aarch64-apple-darwin.tar.gz"
-url_api = "https://api.github.com/repos/agent-sh/agnix/releases/assets/901846076"
+checksum = "sha256:a6e59dbf914e13a966d5213677d7845afacd6ee797d999304bddb698b5791864"
+url = "https://github.com/agent-sh/agnix/releases/download/v0.67.0/agnix-aarch64-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/agent-sh/agnix/releases/assets/937350368"
 provenance = "github-attestations"
 
 [[tools."github:github/gh-actions-lock"]]
