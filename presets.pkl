@@ -3,4 +3,4 @@
 /// then set `steps = helpers.pick(...)` in `hk.pkl`.
 amends "hk:/Config.pkl"
 
-min_hk_version = "2.18.0"
+min_hk_version = "2.19.0"
