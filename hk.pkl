@@ -12,8 +12,7 @@ local picked =
     "lychee"
   })
 
-/// The check set: the implicit check, fix and pre-commit hooks, and pre-push, all run these steps.
-local checkSteps = (picked) {
+steps = (picked) {
   ["hk-validate"] = (picked["hk-validate"]) {
     glob =
       List(
@@ -27,13 +26,9 @@ local checkSteps = (picked) {
   }
 }
 
-steps = checkSteps
-
-// Same gate everywhere: pre-push runs the same steps as `hk check --all`. On hosts with the
-// dotfiles-v2 global git hooks, pre-push also runs `mise doctor project` (repo scope), so a
-// push passes the same gate as `mise run validate` in CI.
+// Check the files being pushed. The full-tree lint and step tests run via `mise run validate`.
 hooks {
   ["pre-push"] {
-    steps = checkSteps
+    steps = module.steps
   }
 }

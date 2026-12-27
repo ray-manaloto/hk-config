@@ -20,7 +20,16 @@ description = "Test the custom arbitre policy and diagnostics in temporary fixtu
 run = "hk --cd tests test"
 
 [validate]
-depends = ["test"]
-description = "Repo validity gate: step tests, hk check --all, then mise doctor project. CI and pre-push run this same gate."
-# The scope applies to doctor only, so it does not leak into the steps and tests hk runs.
-run = ["hk check --all --no-progress --no-fail-fast", "DOTFILES_DOCTOR_SCOPE=repo mise doctor project"]
+description = "Run step tests, lint all files and check the project lockfile without fixing files."
+depends = [{ task = "check", args = ["--lint"] }]
+# Doctor also succeeds when there are no project checks or all were skipped.
+shell = "bash -eo pipefail -c"
+run = '''
+DOTFILES_DOCTOR_SCOPE=repo mise doctor project --json |
+  jq -er --arg config "$PWD/mise.toml" '
+    .errors[],
+    (.checks[] | select(.status == "fail" or .status == "error") | "\(.name) \(.message) \(.hint)"),
+    if any(.checks[]; .source == $config and .name == "mise-lock-check" and .status == "pass")
+    then "Project lockfile check passed"
+    else error("Expected mise-lock-check to pass in the project mise.toml") end'
+'''
