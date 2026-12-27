@@ -15,9 +15,74 @@ local const picked =
     "agnix"
     "bun-check"
     "gh-actions-lock"
+    "script-reuse"
   })
 
+/// A repository whose main holds a library; `change` then commits to a branch.
+local function branch(change: String): String =
+  #"""
+  exec >/dev/null
+  export HK=0 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
+  body() { for i in $(seq "$1"); do echo "step_$i --from \"$2\" --to target_$i"; done; }
+  git init --quiet
+  mkdir lib tasks
+  { echo '#!/bin/sh'; echo 'retry() {'; body 9 one | sed 's/^/  /'; echo '}'; } >lib/retry.sh
+  { echo '#!/bin/sh'; body 20 two; } >tasks/old
+  chmod +x tasks/old
+  git add . && git commit --quiet -m base
+  git update-ref refs/remotes/origin/main HEAD
+  \#(change)
+  if [ -e tasks/new ]; then chmod +x tasks/new; fi
+  git add . && git commit --quiet --allow-empty -m "${message:-change}"
+  """#
+
+local function reuseTest(change: String, status: Int, text: String): StepTest = new {
+  tmpdir = true
+  before = branch(change)
+  files = List("lib/retry.sh")
+  expect {
+    code = status
+    when (status == 0) { stdout = text }
+    when (status != 0) { stderr = text }
+  }
+}
+
+local const longScript = "{ echo '#!/bin/sh'; body 30 three; } >tasks/new"
+
 steps = (picked) {
+  ["script-reuse"] = (picked["script-reuse"]) {
+    tests = new {
+      ["accepts a long script that uses the library"] =
+        reuseTest(longScript + "; echo '. ../lib/retry.sh' >>tasks/new", 0, "ok (no new copy")
+      ["accepts a change without scripts"] =
+        reuseTest("echo text >notes.txt", 0, "ok (no script changed)")
+      ["accepts a library function that moved"] =
+        reuseTest(
+          "git mv lib/retry.sh lib/again.sh; echo '# moved' >>lib/again.sh",
+          0,
+          "ok (no new copy",
+        )
+      ["rejects a long script that stands alone"] =
+        reuseTest(longScript, 1, "tasks/new: 30 lines of code that use no library file (limit 25)")
+      ["rejects a second copy of a library function"] =
+        reuseTest(
+          "sed 's/target_3/other_3/;s/target_6/other_6/' lib/retry.sh >tasks/new",
+          1,
+          "tasks/new: retry() is already in lib/retry.sh",
+        )
+      ["rejects a block copied from another script"] =
+        reuseTest("sed -n 1,12p tasks/old >tasks/new", 1, "repeats")
+      ["accepts a stated reason"] =
+        reuseTest(
+          longScript
+            + "; message=$(printf 'change\\n\\nReuse-Justification: runs before the library exists')",
+          0,
+          "justified: runs before the library exists",
+        )
+      ["fails when main is unknown"] =
+        reuseTest("git update-ref -d refs/remotes/origin/main", 1, "git merge-base failed")
+    }
+  }
   ["bun-check"] = (picked["bun-check"]) {
     tests = new {
       ["check good project"] = new StepTest {

@@ -140,6 +140,7 @@ All pickable step keys and the **mise tools** to install for each (`hk install -
 | `betterleaks` | `betterleaks` |
 | `tsc` | `npm:typescript` |
 | `agnix` | `github:agent-sh/agnix` |
+| `script-reuse` | `jscpd` (and `python3` 3.9 or newer) |
 
 Step options, override reasons, and CLI flags live in [`helpers.pkl`](helpers.pkl).
 
@@ -150,6 +151,32 @@ expressions, security, and policy, including current GitHub runner labels. Every
 reported severity fails the check (`--strict-exit`). It is check-only and preserves
 the strict shellcheck options. The `github-actions` group also runs `zizmor --pedantic`
 for security audits, with `pinact` before the ghalint and zizmor steps.
+
+### One-off scripts and copies (`script-reuse`)
+
+The step compares the commits since the merge base with `origin/main` and fails when they add
+
+- a script with more than 25 lines of code that uses no library file,
+- a function that a library file already holds: the same name and at least 60 % of the same words,
+- a block of six or more lines that also stands in another script (found by [jscpd](https://github.com/kucherenko/jscpd)).
+
+What main already holds is never reported, and code that only moves is not new. A good reason goes into the last
+paragraph of a commit message and needs nobody's approval: `Reuse-Justification: <reason>`.
+
+It reads commits, so put it in `pre-push` and fetch `origin/main` first. A script is an executable file with a shebang or
+a `.sh`, `.bash`, `.py` or `.mjs` file. Set these in the step's `env` where the defaults don't fit:
+
+| Variable | Default |
+| --- | --- |
+| `SCRIPT_REUSE_LIBRARY` | regular expression for library files: a `lib` or `libs` folder |
+| `SCRIPT_REUSE_SKIP` | regular expression for files to ignore: tests, fixtures, vendored and generated code, docs |
+| `SCRIPT_REUSE_BASE` | `origin/main` |
+
+```pkl
+["script-reuse"] = (picked["script-reuse"]) {
+  env { ["SCRIPT_REUSE_LIBRARY"] = "^tools/shared/" }
+}
+```
 
 ### Migrating from 2.x (jactionlint renamed to arbitre)
 
@@ -256,6 +283,7 @@ the installed hk, so updating hk (for example the mise pin) updates it.
 |------|---------|
 | `presets.pkl` | `min_hk_version` (no hooks) |
 | `helpers.pkl` | `lintSteps()`, `pick()`, `standardHooks()` |
+| `reuse.pkl` | the `script-reuse` step |
 | `hk.pkl` | In-repo dogfood |
 
 ## License

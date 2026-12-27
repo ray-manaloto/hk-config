@@ -22,6 +22,7 @@ steps = (picked) {
         ".config/hk.local.pkl",
         "presets.pkl",
         "helpers.pkl",
+        "reuse.pkl",
       )
   }
 }
