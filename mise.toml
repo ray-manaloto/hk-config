@@ -26,3 +26,10 @@ lockfile_platforms = ["linux-arm64", "linux-x64", "macos-arm64"]
 
 [task_config]
 includes = ["tasks.toml"]
+
+# The hk-validate step already runs `hk validate --deny-warnings`.
+[doctor.checks.mise-lock-check]
+description = "The project lockfile and dependency sidecars match the configured tools"
+timeout = "60s"
+run = "mise lock --check"
+hint = "Run `mise lock` and commit mise.lock."

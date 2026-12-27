@@ -25,3 +25,10 @@ steps = (picked) {
       )
   }
 }
+
+// Check the files being pushed. The full-tree lint and step tests run via `mise run validate`.
+hooks {
+  ["pre-push"] {
+    steps = module.steps
+  }
+}

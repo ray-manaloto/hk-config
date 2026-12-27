@@ -18,3 +18,18 @@ description = "Run hk linters and formatters."
 [test]
 description = "Test the custom arbitre policy and diagnostics in temporary fixtures."
 run = "hk --cd tests test"
+
+[validate]
+description = "Run step tests, lint all files and check the project lockfile without fixing files (requires jq)."
+depends = [{ task = "check", args = ["--lint"] }]
+# Doctor also succeeds when there are no project checks or all were skipped.
+shell = "bash -eo pipefail -c"
+run = '''
+DOTFILES_DOCTOR_SCOPE=repo mise doctor project --json |
+  jq -er --arg config "$(pwd -P)/mise.toml" '
+    .errors[],
+    (.checks[] | select(.status == "fail" or .status == "error") | "\(.name) \(.message) \(.hint)"),
+    if any(.checks[]; .source == $config and .name == "mise-lock-check" and .status == "pass")
+    then "Project lockfile check passed"
+    else error("Expected mise-lock-check to pass in the project mise.toml") end'
+'''
