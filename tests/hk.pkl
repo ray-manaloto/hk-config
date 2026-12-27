@@ -27,8 +27,10 @@ local function branch(change: String): String =
   git init --quiet
   mkdir lib tasks
   { echo '#!/bin/sh'; echo 'retry() {'; body 9 one | sed 's/^/  /'; echo '}'; } >lib/retry.sh
-  { echo '#!/bin/sh'; body 20 two; } >tasks/old
-  chmod +x tasks/old
+  { echo '#!/bin/sh'; body 40 two; } >tasks/old
+  sed -n 1,12p tasks/old >tasks/twin
+  cp lib/retry.sh tasks/again
+  chmod +x tasks/*
   git add . && git commit --quiet -m base
   git update-ref refs/remotes/origin/main HEAD
   \#(change)
@@ -36,7 +38,7 @@ local function branch(change: String): String =
   git add . && git commit --quiet --allow-empty -m "${message:-change}"
   """#
 
-local function reuseTest(change: String, status: Int, text: String): StepTest = new {
+local function reuseTest(change: String, status: Int, text: String): StepTest = new StepTest {
   tmpdir = true
   before = branch(change)
   files = List("lib/retry.sh")
@@ -56,9 +58,17 @@ steps = (picked) {
         reuseTest(longScript + "; echo '. ../lib/retry.sh' >>tasks/new", 0, "ok (no new copy")
       ["accepts a change without scripts"] =
         reuseTest("echo text >notes.txt", 0, "ok (no script changed)")
-      ["accepts a library function that moved"] =
+      ["accepts a long Python script that imports the library"] =
         reuseTest(
-          "git mv lib/retry.sh lib/again.sh; echo '# moved' >>lib/again.sh",
+          "touch lib/names.py; { echo '#!/usr/bin/env python3'; echo 'from lib.names import x'; seq 30; } >tasks/new",
+          0,
+          "ok (no new copy",
+        )
+      ["accepts an old script under a new name"] =
+        reuseTest("git mv tasks/old tasks/older; echo true >>tasks/older", 0, "ok (no new copy")
+      ["accepts a copied function that only moved"] =
+        reuseTest(
+          "sed 1d tasks/again >>tasks/old; git rm --quiet tasks/again",
           0,
           "ok (no new copy",
         )
@@ -70,8 +80,45 @@ steps = (picked) {
           1,
           "tasks/new: retry() is already in lib/retry.sh",
         )
+      ["rejects a second copy of a Python function"] =
+        reuseTest(
+          """
+          { echo 'async def load(path):'; for i in 1 2 3 4 5; do echo "    await step_$i(path, $i)"; done; } >lib/load.py
+          cp lib/load.py tasks/load.py
+          """,
+          1,
+          "tasks/load.py: load() is already in lib/load.py",
+        )
       ["rejects a block copied from another script"] =
-        reuseTest("sed -n 1,12p tasks/old >tasks/new", 1, "repeats")
+        reuseTest("{ echo '#!/bin/sh'; sed -n 20,31p tasks/old; } >tasks/new", 1, "repeats")
+      ["rejects a third copy of a block"] = reuseTest("cp tasks/twin tasks/new", 1, "repeats")
+      ["rejects a new copy when an old one goes"] =
+        reuseTest(
+          "git rm --quiet tasks/twin; { echo '#!/bin/sh'; sed -n 20,28p tasks/old; } >tasks/new",
+          1,
+          "repeats",
+        )
+      ["rejects a script that only names a library file in a message"] =
+        reuseTest(
+          longScript + "; echo 'echo see lib/retry.sh' >>tasks/new",
+          1,
+          "tasks/new: 31 lines",
+        )
+      ["uses the project's own library folder"] = (
+        reuseTest(
+          "mkdir shared; { echo '#!/bin/sh'; body 30 three; } >shared/new.sh",
+          0,
+          "ok (no new copy",
+        )
+      ) {
+        env { ["SCRIPT_REUSE_LIBRARY"] = "^shared/" }
+      }
+      ["checks the pushed commit and not HEAD"] = (reuseTest(longScript, 1, "tasks/new: 30 lines")) {
+        before =
+          super.before
+            + "\ngit update-ref refs/heads/pushed HEAD && git checkout --quiet --detach origin/main"
+        env { ["HK_TO_REF"] = "pushed" }
+      }
       ["accepts a stated reason"] =
         reuseTest(
           longScript

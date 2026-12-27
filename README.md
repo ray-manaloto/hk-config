@@ -158,13 +158,14 @@ The step compares the commits since the merge base with `origin/main` and fails 
 
 - a script with more than 25 lines of code that uses no library file,
 - a function that a library file already holds: the same name and at least 60 % of the same words,
-- a block of six or more lines that also stands in another script (found by [jscpd](https://github.com/kucherenko/jscpd)).
+- a block of six or more lines that already stands in another script (found by [jscpd](https://github.com/kucherenko/jscpd)).
 
 What main already holds is never reported, and code that only moves is not new. A good reason goes into the last
 paragraph of a commit message and needs nobody's approval: `Reuse-Justification: <reason>`.
 
-It reads commits, so put it in `pre-push` and fetch `origin/main` first. A script is an executable file with a shebang or
-a `.sh`, `.bash`, `.py` or `.mjs` file. Set these in the step's `env` where the defaults don't fit:
+It reads the pushed commits (elsewhere the end of hk's range, else `HEAD`), so put it in `pre-push` and fetch
+`origin/main` first. A script is an executable file with a shebang or
+a `.sh`, `.bash`, `.py` or `.mjs` file; a Python module that can't be run may be longer. Set these in the step's `env` where the defaults don't fit:
 
 | Variable | Default |
 | --- | --- |
