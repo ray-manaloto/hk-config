@@ -1,0 +1,59 @@
+/// Online-only StepTests (live api.osv.dev query). Run via `mise run test:online`.
+amends "../presets.pkl"
+
+import "../helpers.pkl"
+
+local const picked = helpers.pick(new Listing { "osv-scanner" })
+
+steps = (picked) {
+  ["osv-scanner"] = (picked["osv-scanner"]) {
+    tests = new {
+      ["rejects vulnerable dependency in SPDX SBOM (live api.osv.dev)"] = new StepTest {
+        tmpdir = true
+        files = List("deps.spdx.json")
+        write {
+          ["deps.spdx.json"] =
+            """
+            {
+              "spdxVersion": "SPDX-2.3",
+              "dataLicense": "CC0-1.0",
+              "SPDXID": "SPDXRef-DOCUMENT",
+              "name": "demo-vuln",
+              "documentNamespace": "https://example.org/demo-vuln",
+              "creationInfo": {
+                "created": "2026-12-27T00:00:00Z",
+                "creators": ["Tool: test"]
+              },
+              "packages": [
+                {
+                  "name": "lodash",
+                  "SPDXID": "SPDXRef-lodash",
+                  "versionInfo": "4.17.15",
+                  "downloadLocation": "NOASSERTION",
+                  "externalRefs": [
+                    {
+                      "referenceCategory": "PACKAGE-MANAGER",
+                      "referenceType": "purl",
+                      "referenceLocator": "pkg:npm/lodash@4.17.15"
+                    }
+                  ]
+                }
+              ]
+            }
+
+            """
+        }
+        expect {
+          code = 1
+          diagnostics {
+            new {
+              path = "deps.spdx.json"
+              rule = "CVE-2021-23337"
+              message = "lodash@4.17.15"
+            }
+          }
+        }
+      }
+    }
+  }
+}

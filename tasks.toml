@@ -16,8 +16,12 @@ hk \
 description = "Run hk linters and formatters."
 
 [test]
-description = "Test the custom arbitre policy and diagnostics in temporary fixtures."
+description = "Run offline-safe StepTests for the shared catalog steps."
 run = "hk --cd tests test"
+
+["test:online"]
+description = "Run live-network StepTests (osv-scanner against api.osv.dev)."
+run = "HK_FILE=online.pkl hk --cd tests test"
 
 [validate]
 description = "Run step tests, lint all files and check the project lockfile without fixing files (requires jq)."

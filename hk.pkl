@@ -10,6 +10,7 @@ local picked =
     "pkl-format"
     "github-actions"
     "lychee"
+    "clang-format-config"
   })
 
 steps = (picked) {
@@ -23,6 +24,32 @@ steps = (picked) {
         "presets.pkl",
         "helpers.pkl",
       )
+  }
+  ["clang-tidy-config-sync"] = new Step {
+    // Watch helpers.pkl too so pre-push catches drift even when only helpers.pkl changes.
+    glob = List(".clang-format", ".clang-tidy", "helpers.pkl")
+    check = new CommandSpec {
+      command =
+        #"""
+        sh -eu -c '
+        status=0
+        if ! printf "%s" "$HK_CLANG_FORMAT_CONFIG" | cmp -s -- - .clang-format; then
+          printf "clang-tidy-config-sync: .clang-format drifts from helpers.clangFormatConfig\n" >&2
+          status=1
+        fi
+        if ! printf "%s" "$HK_CLANG_TIDY_CONFIG" | cmp -s -- - .clang-tidy; then
+          printf "clang-tidy-config-sync: .clang-tidy drifts from helpers.clangTidyConfig\n" >&2
+          status=1
+        fi
+        exit "$status"
+        '
+        """#
+      effect = "read"
+    }
+    env {
+      ["HK_CLANG_FORMAT_CONFIG"] = helpers.clangFormatConfig
+      ["HK_CLANG_TIDY_CONFIG"] = helpers.clangTidyConfig
+    }
   }
 }
 
