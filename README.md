@@ -165,12 +165,19 @@ Step options, override reasons, and CLI flags live in [`helpers.pkl`](helpers.pk
   matches the canonical file byte-for-byte and fails on any drift.
 - **`clang-tidy` requires a compile database:** `clang-tidy` runs the environment's LLVM 23
   `clang-tidy` against `compile_commands.json` (checked in order: `$CLANG_TIDY_BUILD_DIR`,
-  `./compile_commands.json`, `build/clang23-debug/`, `build/debug/`, `build/`). When none exists
-  or the file is empty/invalid JSON, the step fails closed with a clear message and never passes
-  silently. When a repository has no root `.clang-tidy`, the step applies the shared modern C++26,
-  low-level, `-fno-exceptions` profile in [`.clang-tidy`](.clang-tidy) (checking project headers
-  via `HeaderFilterRegex` while excluding `build/` and `vcpkg_installed/` via
+  `./compile_commands.json`, `build/clang23-debug/`, `build/debug/`, `build/`). It watches both
+  sources and headers: source-only edits check the changed translation units directly, while
+  header edits expand to the project's translation units from `compile_commands.json` so
+  header-only changes are never skipped. When no compile database exists or the file is
+  empty/invalid JSON, the step fails closed with a clear message and never passes silently. When
+  a repository has no root `.clang-tidy`, the step applies the shared modern C++26, low-level,
+  `-fno-exceptions` profile in [`.clang-tidy`](.clang-tidy) (checking project headers via
+  `HeaderFilterRegex` while excluding `build/` and `vcpkg_installed/` via
   `ExcludeHeaderFilterRegex`).
+- **`vcpkg-baseline` pins all dependencies:** `vcpkg-baseline` validates both root `dependencies`
+  and `features.*.dependencies` across `vcpkg.json` and `vcpkg-configuration.json`, accepting
+  `default-registry: null` when pinned `registries` (`packages` exact or prefix `*` patterns)
+  cover every external dependency and failing closed on uncovered or unpinned entries.
 - **Offline vs live step tests:** `mise run test` (`tests/hk.pkl`) is offline-safe; live
   `api.osv.dev` SPDX CVE detection runs via `mise run test:online` (`tests/online.pkl`).
 - **Tier 1 vs Tier 2 (`cs:D19`):** `clang-format`, `clang-format-config`, `clang-tidy`,

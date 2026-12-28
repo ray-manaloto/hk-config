@@ -13,7 +13,7 @@ cppBuildExcludes: List<String> = List("build/**", "vcpkg_installed/**")
 /// C and C++ files including C++20/26 module interface units.
 cxxGlob: List<String> = Builtins.clang_format.glob + List("**/*.cppm", "**/*.ixx")
 
-/// C and C++ translation units checked by clang-tidy (headers are checked via HeaderFilterRegex).
+/// C and C++ translation unit globs (source and module files).
 cxxSourceGlob: List<String> =
   List("**/*.c", "**/*.cpp", "**/*.cc", "**/*.cxx", "**/*.cppm", "**/*.ixx")
 
@@ -519,9 +519,11 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
           }
         }
         // Tier 1: modern C++26 low-level -fno-exceptions clang-tidy using environment LLVM.
+        // Watches headers and sources; header-only edits trigger all project translation units in
+        // compile_commands.json (sound across transitive includes without heuristic #include parsing).
         // Fails closed when compile_commands.json is missing, empty, or invalid JSON.
         ["clang-tidy"] = new Config.Step {
-          glob = cxxSourceGlob
+          glob = cxxGlob
           exclude = cppBuildExcludes
           diagnostic_format = "gcc"
           check = new Config.CommandSpec {
@@ -556,13 +558,17 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
                 printf "Configure a Clang CMake preset first (for example: cmake --preset clang23-debug) or set CLANG_TIDY_BUILD_DIR.\n" >&2
                 exit 1
               fi
-              if ! jq -e "type == \"array\" and length > 0 and all(.[]; type == \"object\" and (.file | type == \"string\" and length > 0))" -- "$db/compile_commands.json" >/dev/null 2>&1; then
+              if ! jq -s -e "length == 1 and (.[0] | type == \"array\" and length > 0 and all(.[]; type == \"object\" and (.file | type == \"string\" and length > 0)))" -- "$db/compile_commands.json" >/dev/null 2>&1; then
                 printf "clang-tidy: %s/compile_commands.json is empty or invalid JSON\n" "$db" >&2
                 exit 1
               fi
               case "$db" in
                 -*) db="./$db" ;;
               esac
+              phys_root=$(pwd -P)
+              log_root=$(pwd -L 2>/dev/null || printf "%s" "$phys_root")
+              db_phys=$(cd -- "$db" && pwd -P)
+              has_headers=0
               first=1
               for f in "$@"; do
                 if [ "$first" = "1" ]; then
@@ -570,10 +576,40 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
                   first=0
                 fi
                 case "$f" in
-                  -*) set -- "$@" "./$f" ;;
-                  *) set -- "$@" "$f" ;;
+                  *.c|*.cpp|*.cc|*.cxx|*.cppm|*.ixx)
+                    case "$f" in
+                      -*) set -- "$@" "./$f" ;;
+                      *) set -- "$@" "$f" ;;
+                    esac
+                    ;;
+                  *)
+                    has_headers=1
+                    ;;
                 esac
               done
+              if [ "$has_headers" = "1" ]; then
+                tu_list=$(jq -rn --slurpfile db "$db/compile_commands.json" --arg phys "$phys_root" --arg log "$log_root" --arg dbdir "$db_phys" "$HK_TIDY_TU_JQ" -- "$@")
+                set --
+                saved_ifs=${IFS-}
+                nl="
+              "
+                IFS=$nl
+                set -f
+                for tu in $tu_list; do
+                  if [ -f "$tu" ]; then
+                    case "$tu" in
+                      -*) tu="./$tu" ;;
+                    esac
+                    set -- "$@" "$tu"
+                  fi
+                done
+                set +f
+                IFS=$saved_ifs
+                if [ "$#" -eq 0 ]; then
+                  printf "clang-tidy: header change triggered check, but no existing project translation units were found in %s/compile_commands.json\n" "$db" >&2
+                  exit 1
+                fi
+              fi
               if [ -L .clang-tidy ] && [ ! -f .clang-tidy ]; then
                 printf "clang-tidy: .clang-tidy is a dangling symlink\n" >&2
                 exit 1
@@ -588,8 +624,6 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
                 ere_escape() {
                   jq -rn --arg s "$1" "$HK_ERE_JQ"
                 }
-                phys_root=$(pwd -P)
-                log_root=$(pwd -L 2>/dev/null || printf "%s" "$phys_root")
                 phys_esc=$(ere_escape "$phys_root")
                 root_prefix="^$phys_esc/|^"
                 if [ "$log_root" != "$phys_root" ]; then
@@ -608,6 +642,45 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
           env {
             ["HK_CLANG_TIDY_CONFIG"] = clangTidyConfig
             ["HK_ERE_JQ"] = #"$s | gsub("(?<c>[\\\\.^$*+?()\\[\\]{}|])"; "\\\(.c)")"#
+            ["HK_TIDY_TU_JQ"] =
+              #"""
+              def clean:
+                (startswith("/")) as $abs
+                | split("/")
+                | reduce .[] as $seg ([];
+                    if $seg == "" or $seg == "." then .
+                    elif $seg == ".." then
+                      if length > 0 and .[-1] != ".." then .[:-1]
+                      elif $abs then .
+                      else . + [".."]
+                      end
+                    else . + [$seg]
+                    end)
+                | (if $abs then "/" else "" end) + join("/");
+              def norm($dir):
+                (if startswith("/") then .
+                 elif ($dir | type == "string" and length > 0) then ($dir | sub("/+$"; "")) + "/" + .
+                 else .
+                 end) | clean;
+              def rel_to_root:
+                (($phys | clean | sub("/+$"; "")) + "/") as $pp
+                | (($log | clean | sub("/+$"; "")) + "/") as $lp
+                | if startswith($pp) then .[$pp | length:]
+                  elif startswith($lp) then .[$lp | length:]
+                  else null
+                  end;
+              (($dbdir | clean | rel_to_root) // "") as $db_rel
+              | def is_excluded_rel:
+                  test("^(build|vcpkg_installed|_deps|CMakeFiles)/|/(vcpkg_installed|_deps|CMakeFiles)/")
+                  or ($db_rel != "" and (. == $db_rel or startswith($db_rel + "/")));
+              ($db[0] | map(
+                (if (.directory | type == "string" and length > 0) then .directory else $phys end) as $dir
+                | .file | norm($dir)
+              ) | unique) as $all_db
+              | ($all_db | map(select((rel_to_root as $r | $r != null and ($r | is_excluded_rel | not))))) as $proj_db
+              | ($ARGS.positional | map(norm($phys))) as $explicit
+              | ($explicit + $proj_db) | unique | .[]
+              """#
           }
           tests = new {
             local const makeCompDb =
@@ -750,6 +823,76 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
                   """
               }
               expect { code = 0 }
+            }
+            ["triggers checks on header-only change via compile_commands.json"] = new Config
+              .StepTest {
+              tmpdir = true
+              files = List("include/bad.hpp")
+              before = makeCompDb
+              write {
+                ["include/bad.hpp"] =
+                  """
+                  #pragma once
+                  inline int* bad_hdr() { return 0; }
+
+                  """
+                ["src/sample.cpp"] =
+                  """
+                  #include "bad.hpp"
+                  int main() { return bad_hdr() == nullptr ? 0 : 1; }
+
+                  """
+              }
+              expect {
+                code = 1
+                diagnostics {
+                  new {
+                    path = "include/bad.hpp"
+                    line = 2
+                    severity = "error"
+                    rule = "modernize-use-nullptr,-warnings-as-errors"
+                    message = "use nullptr"
+                  }
+                }
+              }
+            }
+            ["accepts clean header-only change via compile_commands.json"] = new Config.StepTest {
+              tmpdir = true
+              files = List("include/good.hpp")
+              before = makeCompDb
+              write {
+                ["include/good.hpp"] =
+                  """
+                  #pragma once
+                  inline int* good_hdr() { return nullptr; }
+
+                  """
+                ["src/sample.cpp"] =
+                  """
+                  #include "good.hpp"
+                  int main() { return good_hdr() == nullptr ? 0 : 1; }
+
+                  """
+              }
+              expect { code = 0 }
+            }
+            ["fails closed on header-only change with no existing project translation units"] = new Config
+              .StepTest {
+              tmpdir = true
+              files = List("include/bad.hpp")
+              before = makeCompDb
+              write {
+                ["include/bad.hpp"] =
+                  """
+                  #pragma once
+                  inline int* bad_hdr() { return 0; }
+
+                  """
+              }
+              expect {
+                code = 1
+                stderr = "no existing project translation units"
+              }
             }
             ["accepts clean C++26 translation unit with compile_commands.json"] = new Config
               .StepTest {
@@ -898,7 +1041,8 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
   let (
     vcpkgSecurity = new Config.Group {
       steps {
-        // Tier 1: enforce valid JSON and pinned 40-hex baselines in vcpkg manifests/configs.
+        // Tier 1: enforce valid JSON and pinned 40-hex baselines in vcpkg manifests/configs,
+        // covering both root and feature dependencies and resolving pinned custom registries.
         ["vcpkg-baseline"] = new Config.Step {
           glob = List("**/vcpkg.json", "**/vcpkg-configuration.json")
           exclude = cppBuildExcludes + List("ports/**")
@@ -912,23 +1056,26 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
               }
               check_config_obj() {
                 src="$1"
-                obj_filter="$2"
-                if ! jq -s -e "length == 1 and (.[0] | $obj_filter | type == \"object\")" -- "$src" >/dev/null 2>&1; then
-                  printf "vcpkg-baseline: %s has invalid vcpkg configuration object\n" "$src" >&2
+                field="$2"
+                err=$(jq -s -r --arg field "$field" "$HK_VCPKG_CFG_JQ" -- "$src" 2>/dev/null) || {
+                  if [ -z "$field" ]; then
+                    printf "vcpkg-baseline: %s has invalid vcpkg configuration object\n" "$src" >&2
+                  else
+                    printf "vcpkg-baseline: %s has invalid %s object\n" "$src" "$field" >&2
+                  fi
                   return 1
-                fi
-                if ! jq -s -e "length == 1 and (.[0] | $obj_filter | ((has(\"default-registry\") | not) or (.\"default-registry\" == null) or ((.\"default-registry\" | type == \"object\") and (.\"default-registry\".kind | IN(\"builtin\", \"git\", \"filesystem\", \"artifact\")) and ((.\"default-registry\".kind | IN(\"filesystem\", \"artifact\")) or (.\"default-registry\".baseline | type == \"string\" and test(\"\\\\A[0-9a-f]{40}\\\\z\"))))))" -- "$src" >/dev/null 2>&1; then
-                  printf "vcpkg-baseline: %s default-registry must be an object with known kind and (unless filesystem/artifact) a 40-hex baseline\n" "$src" >&2
-                  return 1
-                fi
-                if ! jq -s -e "length == 1 and (.[0] | $obj_filter | ((has(\"registries\") | not) or (.registries == null) or ((.registries | type == \"array\") and all(.registries[]; type == \"object\" and (.kind | IN(\"builtin\", \"git\", \"filesystem\", \"artifact\")) and ((.kind | IN(\"filesystem\", \"artifact\")) or (.baseline | type == \"string\" and test(\"\\\\A[0-9a-f]{40}\\\\z\")))))))" -- "$src" >/dev/null 2>&1; then
-                  printf "vcpkg-baseline: %s registries must be an array of objects with known kinds and 40-hex baselines on git/builtin entries\n" "$src" >&2
+                }
+                if [ -n "$err" ]; then
+                  printf "vcpkg-baseline: %s %s\n" "$src" "$err" >&2
                   return 1
                 fi
                 return 0
               }
               status=0
               for f in "$@"; do
+                case "$f" in
+                  -*) f="./$f" ;;
+                esac
                 if [ ! -f "$f" ] || [ ! -r "$f" ]; then
                   printf "vcpkg-baseline: cannot read %s\n" "$f" >&2
                   status=1
@@ -941,57 +1088,168 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
                 fi
                 base=$(basename -- "$f")
                 if [ "$base" = "vcpkg-configuration.json" ]; then
-                  check_config_obj "$f" "." || status=1
+                  check_config_obj "$f" "" || status=1
                   continue
                 fi
-                if jq -e "has(\"builtin-baseline\")" -- "$f" >/dev/null 2>&1; then
-                  if ! jq -e ".\"builtin-baseline\" | type == \"string\" and test(\"\\\\A[0-9a-f]{40}\\\\z\")" -- "$f" >/dev/null 2>&1; then
-                    printf "vcpkg-baseline: %s builtin-baseline must be a 40-hex commit SHA\n" "$f" >&2
+                has_sibling=false
+                sibling="$(dirname -- "$f")/vcpkg-configuration.json"
+                if [ -e "$sibling" ] || [ -L "$sibling" ]; then
+                  if [ ! -f "$sibling" ] || [ ! -r "$sibling" ]; then
+                    printf "vcpkg-baseline: cannot read sibling %s\n" "$sibling" >&2
                     status=1
                     continue
                   fi
-                  has_bl=true
-                else
-                  has_bl=false
-                fi
-                if jq -e "has(\"vcpkg-configuration\")" -- "$f" >/dev/null 2>&1; then
-                  check_config_obj "$f" ".\"vcpkg-configuration\"" || status=1
-                fi
-                if ! jq -e "(.dependencies == null) or (.dependencies | type == \"array\")" -- "$f" >/dev/null 2>&1; then
-                  printf "vcpkg-baseline: %s dependencies field must be a JSON array\n" "$f" >&2
-                  status=1
-                  continue
-                fi
-                dep_count=$(jq -r "(.dependencies // []) | length" -- "$f")
-                if [ "$dep_count" -gt 0 ] && [ "$has_bl" != "true" ]; then
-                  has_cfg_bl=false
-                  sibling="$(dirname -- "$f")/vcpkg-configuration.json"
-                  if [ -e "$sibling" ] || [ -L "$sibling" ]; then
-                    if [ ! -f "$sibling" ] || [ ! -r "$sibling" ]; then
-                      printf "vcpkg-baseline: cannot read sibling %s\n" "$sibling" >&2
-                      status=1
-                      continue
-                    fi
-                    if ! check_config_obj "$sibling" "."; then
-                      status=1
-                      continue
-                    fi
-                    if jq -e ".\"default-registry\".baseline | type == \"string\" and test(\"\\\\A[0-9a-f]{40}\\\\z\")" -- "$sibling" >/dev/null 2>&1; then
-                      has_cfg_bl=true
-                    fi
-                  elif jq -e ".\"vcpkg-configuration\".\"default-registry\".baseline | type == \"string\" and test(\"\\\\A[0-9a-f]{40}\\\\z\")" -- "$f" >/dev/null 2>&1; then
-                    has_cfg_bl=true
-                  fi
-                  if [ "$has_cfg_bl" != "true" ]; then
-                    printf "vcpkg-baseline: %s declares %s dependencies without a 40-hex builtin-baseline\n" "$f" "$dep_count" >&2
+                  if ! check_config_obj "$sibling" ""; then
                     status=1
+                    continue
                   fi
+                  has_sibling=true
+                fi
+                if jq -s -e ".[0] | has(\"vcpkg-configuration\")" -- "$f" >/dev/null 2>&1; then
+                  if ! check_config_obj "$f" "vcpkg-configuration"; then
+                    status=1
+                    continue
+                  fi
+                fi
+                if jq -s -e ".[0] | has(\"configuration\")" -- "$f" >/dev/null 2>&1; then
+                  if ! check_config_obj "$f" "configuration"; then
+                    status=1
+                    continue
+                  fi
+                fi
+                if [ "$has_sibling" = "true" ]; then
+                  err=$(jq -n -r --arg has_sibling true --slurpfile m "$f" --slurpfile c "$sibling" "$HK_VCPKG_MANIFEST_JQ")
+                else
+                  err=$(jq -n -r --arg has_sibling false --slurpfile m "$f" --argjson c null "$HK_VCPKG_MANIFEST_JQ")
+                fi
+                if [ -n "$err" ]; then
+                  printf "vcpkg-baseline: %s %s\n" "$f" "$err" >&2
+                  status=1
                 fi
               done
               exit "$status"
               ' sh {{files}}
               """#
             effect = "read"
+          }
+          env {
+            ["HK_VCPKG_CFG_JQ"] =
+              #"""
+              def is_sha: type == "string" and test("\\A[0-9a-f]{40}\\z");
+              def is_nonempty_str: type == "string" and length > 0;
+              def is_pkg_pat: type == "string" and test("\\A([a-z0-9]+-)*([a-z0-9]+[*]?|[*])\\z");
+              def valid_registry($require_pkgs):
+                (type == "object")
+                and (.kind | type == "string")
+                and (
+                  if .kind == "artifact" then
+                    ($require_pkgs) and (.name | is_nonempty_str) and (.location | is_nonempty_str)
+                  elif .kind == "builtin" then
+                    (.baseline | is_sha)
+                    and (if $require_pkgs then ((.packages | type == "array") and all(.packages[]; is_pkg_pat)) else (has("packages") | not) end)
+                  elif .kind == "git" then
+                    (.repository | is_nonempty_str) and (.baseline | is_sha)
+                    and (if $require_pkgs then ((.packages | type == "array") and all(.packages[]; is_pkg_pat)) else (has("packages") | not) end)
+                  elif .kind == "filesystem" then
+                    (.path | is_nonempty_str)
+                    and ((has("baseline") | not) or (.baseline | is_nonempty_str))
+                    and (if $require_pkgs then ((.packages | type == "array") and all(.packages[]; is_pkg_pat)) else (has("packages") | not) end)
+                  else
+                    false
+                  end
+                );
+              if length != 1 then
+                "is not a valid JSON object"
+              else
+                (if $field == "" then .[0] else .[0][$field] end) as $cfg
+                | if ($cfg | type != "object") then
+                    "has invalid vcpkg configuration object"
+                  elif ($cfg | has("default-registry")) and ($cfg["default-registry"] != null) and ($cfg["default-registry"] | valid_registry(false) | not) then
+                    "default-registry must be an object with known kind (builtin, git, filesystem), valid fields, no packages, and (for builtin/git) a 40-hex baseline"
+                  elif ($cfg | has("registries")) and ($cfg.registries != null) and (($cfg.registries | type != "array") or (all($cfg.registries[]; valid_registry(true)) | not)) then
+                    "registries must be an array of objects with known kinds, valid packages patterns, and 40-hex baselines on git/builtin entries"
+                  else
+                    ""
+                  end
+              end
+              """#
+            ["HK_VCPKG_MANIFEST_JQ"] =
+              #"""
+              def is_sha: type == "string" and test("\\A[0-9a-f]{40}\\z");
+              def is_nonempty_str: type == "string" and length > 0;
+              def dep_name:
+                if is_nonempty_str then .
+                elif (type == "object") and (.name | is_nonempty_str) then .name
+                else null
+                end;
+              def pat_matches($pkg):
+                if endswith("*") then
+                  (.[0:-1]) as $prefix | ($pkg | startswith($prefix))
+                else
+                  ($pkg == .)
+                end;
+              def covered_by_registries($cfg; $pkg):
+                any(($cfg.registries // [])[];
+                  (.kind | IN("builtin", "git", "filesystem"))
+                  and any((.packages // [])[]; pat_matches($pkg)));
+              if ($m | length) != 1 or ($m[0] | type != "object") then
+                "is not a valid JSON object"
+              else
+                $m[0] as $doc
+                | if ($doc | has("builtin-baseline")) and ($doc["builtin-baseline"] | is_sha | not) then
+                    "builtin-baseline must be a 40-hex commit SHA"
+                  elif ($doc | has("configuration")) and ($doc | has("vcpkg-configuration")) then
+                    "cannot declare both configuration and vcpkg-configuration"
+                  elif ($has_sibling == "true") and (($doc | has("configuration")) or ($doc | has("vcpkg-configuration"))) then
+                    "cannot declare both sibling vcpkg-configuration.json and embedded vcpkg-configuration"
+                  elif ($doc | has("dependencies")) and ($doc.dependencies != null) and ($doc.dependencies | type != "array") then
+                    "dependencies field must be a JSON array"
+                  elif ($doc | has("features")) and ($doc.features != null) and (
+                    ($doc.features | type != "object")
+                    or any($doc.features | to_entries[];
+                        (.key | startswith("$") | not)
+                        and ((.value | type != "object")
+                             or ((.value | has("dependencies")) and (.value.dependencies != null) and (.value.dependencies | type != "array"))))
+                  ) then
+                    "features must be an object whose feature entries have optional array dependencies"
+                  else
+                    ($doc.dependencies // []) as $root_raw
+                    | ([($doc.features // {}) | to_entries[] | select(.key | startswith("$") | not) | (.value.dependencies // [])] | add // []) as $feat_raw
+                    | if any(($root_raw + $feat_raw)[]; dep_name == null) then
+                        "dependencies entries must be non-empty strings or objects with a non-empty name"
+                      else
+                        ($doc.name | if is_nonempty_str then . else null end) as $self_name
+                        | (($root_raw | map(dep_name)) + ($feat_raw | map(dep_name) | map(select(. != $self_name))) | unique) as $deps
+                        | if ($deps | length) == 0 then
+                            ""
+                          else
+                            (if $has_sibling == "true" then $c[0]
+                             elif ($doc | has("vcpkg-configuration")) then $doc["vcpkg-configuration"]
+                             elif ($doc | has("configuration")) then $doc.configuration
+                             else {}
+                             end) as $cfg
+                            | ($doc | has("builtin-baseline")) as $has_builtin_bl
+                            | ($cfg | has("default-registry")) as $has_def_key
+                            | ($cfg["default-registry"]) as $def_reg
+                            | ($has_def_key and ($def_reg | type == "object")) as $has_def_obj
+                            | ($has_def_key and ($def_reg == null)) as $def_disabled
+                            | ($deps | map(select(covered_by_registries($cfg; .) | not))) as $uncovered
+                            | if ($uncovered | length) == 0 then
+                                ""
+                              elif $def_disabled then
+                                "declares dependencies (" + ($uncovered | join(", ")) + ") unmatched by pinned registries while default-registry is null"
+                              elif $has_def_obj then
+                                ""
+                              elif $has_builtin_bl then
+                                ""
+                              else
+                                "declares " + ($uncovered | length | tostring) + " dependencies (" + ($uncovered | join(", ")) + ") without a 40-hex builtin-baseline or matching pinned registry"
+                              end
+                          end
+                      end
+                  end
+              end
+              """#
           }
           tests = new {
             ["rejects vcpkg.json with dependencies and no builtin-baseline"] = new Config.StepTest {
@@ -1128,6 +1386,83 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
                   "{\"default-registry\": {\"kind\": \"git\", \"repository\": \"https://github.com/microsoft/vcpkg\", \"baseline\": \"245d37306671ea67d8f313081a81aae8079f8916\"}}\n"
               }
               expect { code = 0 }
+            }
+            ["rejects unpinned feature dependencies without baseline"] = new Config.StepTest {
+              tmpdir = true
+              files = List("vcpkg.json")
+              write {
+                ["vcpkg.json"] =
+                  "{\"name\": \"demo\", \"default-features\": [\"tests\"], \"features\": {\"tests\": {\"description\": \"Tests\", \"dependencies\": [\"ut\"]}}}\n"
+              }
+              expect {
+                code = 1
+                stderr = "without a 40-hex builtin-baseline"
+              }
+            }
+            ["rejects unpinned feature object dependency without baseline"] = new Config.StepTest {
+              tmpdir = true
+              files = List("vcpkg.json")
+              write {
+                ["vcpkg.json"] =
+                  "{\"name\": \"demo\", \"features\": {\"tests\": {\"description\": \"Tests\", \"dependencies\": [{\"name\": \"ut\"}]}}}\n"
+              }
+              expect {
+                code = 1
+                stderr = "without a 40-hex builtin-baseline"
+              }
+            }
+            ["accepts default-registry null when pinned registries cover all dependencies"] = new Config
+              .StepTest {
+              tmpdir = true
+              files = List("vcpkg.json", "vcpkg-configuration.json")
+              write {
+                ["vcpkg.json"] =
+                  "{\"name\": \"demo\", \"dependencies\": [\"ut\", \"boost-asio\"], \"features\": {\"tests\": {\"description\": \"Tests\", \"dependencies\": [{\"name\": \"fmt\"}, {\"name\": \"demo\"}]}}}\n"
+                ["vcpkg-configuration.json"] =
+                  "{\"default-registry\": null, \"registries\": [{\"kind\": \"git\", \"repository\": \"https://example.com/reg.git\", \"baseline\": \"245d37306671ea67d8f313081a81aae8079f8916\", \"packages\": [\"ut\", \"boost-*\", \"fmt\"]}]}\n"
+              }
+              expect { code = 0 }
+            }
+            ["rejects dependency unmatched by pinned registries when default-registry is null"] = new Config
+              .StepTest {
+              tmpdir = true
+              files = List("vcpkg.json", "vcpkg-configuration.json")
+              write {
+                ["vcpkg.json"] =
+                  "{\"name\": \"demo\", \"dependencies\": [\"boost-asio\", \"boost\"]}\n"
+                ["vcpkg-configuration.json"] =
+                  "{\"default-registry\": null, \"registries\": [{\"kind\": \"git\", \"repository\": \"https://example.com/reg.git\", \"baseline\": \"245d37306671ea67d8f313081a81aae8079f8916\", \"packages\": [\"boost-*\"]}]}\n"
+              }
+              expect {
+                code = 1
+                stderr = "unmatched by pinned registries while default-registry is null"
+              }
+            }
+            ["rejects partial registry coverage without builtin-baseline when default-registry is omitted"] = new Config
+              .StepTest {
+              tmpdir = true
+              files = List("vcpkg.json", "vcpkg-configuration.json")
+              write {
+                ["vcpkg.json"] = "{\"name\": \"demo\", \"dependencies\": [\"ut\", \"fmt\"]}\n"
+                ["vcpkg-configuration.json"] =
+                  "{\"registries\": [{\"kind\": \"git\", \"repository\": \"https://example.com/reg.git\", \"baseline\": \"245d37306671ea67d8f313081a81aae8079f8916\", \"packages\": [\"ut\"]}]}\n"
+              }
+              expect {
+                code = 1
+                stderr = "without a 40-hex builtin-baseline"
+              }
+            }
+            ["rejects non-artifact registry entry missing packages field"] = new Config.StepTest {
+              tmpdir = true
+              files = List("vcpkg-configuration.json")
+              write {
+                ["vcpkg-configuration.json"] =
+                  "{\"registries\": [{\"kind\": \"git\", \"repository\": \"https://example.com/reg.git\", \"baseline\": \"245d37306671ea67d8f313081a81aae8079f8916\"}]}\n"
+              }
+              expect {
+                code = 1
+                stderr = "registries must be an array of objects"
+              }
             }
           }
         }
