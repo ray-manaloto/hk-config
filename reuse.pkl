@@ -26,10 +26,13 @@ local program: String =
   from pathlib import Path
 
   LIBRARY = re.compile(os.environ.get("SCRIPT_REUSE_LIBRARY") or r"(^|/)libs?/")
+  OWN_SKIP = os.environ.get("SCRIPT_REUSE_SKIP")
   SKIP = re.compile(
-      os.environ.get("SCRIPT_REUSE_SKIP")
-      or r"(^|/)(tests?|fixtures|vendor|third_party|generated|node_modules|docs|openwiki)/"
-      r"|^(?!(.*/)?libs?/)(.*/)?(test_[^/]+\.py|[^/]+(_test\.py|\.test\.(mjs|ts))|selftest\.mjs)$"
+      OWN_SKIP or r"(^|/)(tests?|fixtures|vendor|third_party|generated|node_modules|docs|openwiki)/"
+  )
+  # Test files by name, unless they are library files. A project's own SKIP replaces this too.
+  TEST = re.compile(
+      "(?!)" if OWN_SKIP else r"(^|/)(test_[^/]*\.py|[^/]*(_test\.py|\.test\.(mjs|ts))|selftest\.mjs)$"
   )
   SUFFIXES = (".sh", ".bash", ".py", ".mjs")
   MAX_LINES = 25  # code lines a script may have without using a library
@@ -66,7 +69,8 @@ local program: String =
           meta, _, path = row.partition("\t")
           named = meta.startswith("100") and path.endswith(SUFFIXES)
           sourced = meta.startswith("100") and LIBRARY.search(path) and "." not in path.rsplit("/", 1)[-1]
-          if (named or sourced or meta.startswith("100755")) and not SKIP.search(path):
+          left_out = SKIP.search(path) or (TEST.search(path) and not LIBRARY.search(path))
+          if (named or sourced or meta.startswith("100755")) and not left_out:
               entries.append((meta.split()[2], path, named))
       raw = git("cat-file", "--batch", data="".join(f"{sha}\n" for sha, _, _ in entries).encode())
       found, at = {}, 0

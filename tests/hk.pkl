@@ -146,11 +146,20 @@ steps = (picked) {
           0,
           "ok (no new copy",
         )
+      ["accepts a script that imports a file named like a test from the project's own library folder"] = (
+        reuseTest(
+          "mkdir shared; touch shared/load_test.py; { echo '#!/usr/bin/env python3'; echo 'from shared.load_test import x'; seq 30; } >tasks/new",
+          0,
+          "ok (no new copy",
+        )
+      ) {
+        env { ["SCRIPT_REUSE_LIBRARY"] = "^shared/" }
+      }
       ["accepts long test files outside a test folder"] =
         reuseTest(
           """
           mkdir panel
-          for name in test_new.py new_test.py new.test.mjs new.test.ts selftest.mjs; do
+          for name in test_new.py test_.py new_test.py new.test.mjs new.test.ts selftest.mjs; do
             { echo '#!/usr/bin/env node'; body 30 "$name"; } >"panel/$name"
             chmod +x "panel/$name"
           done
