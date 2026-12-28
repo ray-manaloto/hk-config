@@ -7,6 +7,81 @@ import "hk:/Config.pkl"
 /// YAML lockfiles matched by yamlfmt/yamllint globs — formatters/linters have no built-in ignore.
 yamlLockExcludes: List<String> = List("pnpm-lock.yaml", "aube-lock.yaml")
 
+/// Build and vcpkg install trees excluded from C++, CMake, and vcpkg checks.
+cppBuildExcludes: List<String> = List("build/**", "vcpkg_installed/**")
+
+/// C and C++ files including C++20/26 module interface units.
+cxxGlob: List<String> = Builtins.clang_format.glob + List("**/*.cppm", "**/*.ixx")
+
+/// C and C++ translation units checked by clang-tidy (headers are checked via HeaderFilterRegex).
+cxxSourceGlob: List<String> =
+  List("**/*.c", "**/*.cpp", "**/*.cc", "**/*.cxx", "**/*.cppm", "**/*.ixx")
+
+/// Shared inline style passed to clang-format so consumer repos need no local .clang-format copy.
+clangFormatStyle: String = "{BasedOnStyle: Google, DerivePointerAlignment: false}"
+
+/// Canonical shared .clang-format content (mirrored at the root of hk-config).
+clangFormatConfig: String =
+  """
+  ---
+  BasedOnStyle: Google
+  DerivePointerAlignment: false
+  """ + "\n"
+
+/// Default shared .clang-tidy profile for modern C++26, low-level, -fno-exceptions code.
+/// Used automatically when a repository does not provide its own root .clang-tidy.
+clangTidyConfig: String =
+  """
+  ---
+  Checks: >-
+    -*,
+    clang-diagnostic-*,
+    bugprone-*,
+    -bugprone-easily-swappable-parameters,
+    -bugprone-exception-escape,
+    cert-*,
+    -cert-err58-cpp,
+    -cert-err60-cpp,
+    concurrency-*,
+    cppcoreguidelines-init-variables,
+    cppcoreguidelines-missing-std-forward,
+    cppcoreguidelines-narrowing-conversions,
+    cppcoreguidelines-prefer-member-initializer,
+    cppcoreguidelines-rvalue-reference-param-not-moved,
+    cppcoreguidelines-slicing,
+    cppcoreguidelines-special-member-functions,
+    cppcoreguidelines-use-enum-class,
+    cppcoreguidelines-virtual-class-destructor,
+    google-explicit-constructor,
+    misc-*,
+    -misc-include-cleaner,
+    -misc-no-recursion,
+    -misc-non-private-member-variables-in-classes,
+    -misc-throw-by-value-catch-by-reference,
+    modernize-*,
+    -modernize-avoid-c-arrays,
+    -modernize-use-trailing-return-type,
+    performance-*,
+    portability-*,
+    -portability-avoid-pragma-once,
+    -portability-simd-intrinsics,
+    readability-*,
+    -readability-braces-around-statements,
+    -readability-function-cognitive-complexity,
+    -readability-identifier-length,
+    -readability-implicit-bool-conversion,
+    -readability-isolate-declaration,
+    -readability-magic-numbers,
+    -readability-use-std-min-max
+  WarningsAsErrors: '*'
+  HeaderFilterRegex: '^(include|src|modules)/'
+  CheckOptions:
+    - key: misc-const-correctness.AnalyzeValues
+      value: 'true'
+    - key: misc-const-correctness.AnalyzeReferences
+      value: 'false'
+  """ + "\n"
+
 /// Build oxfmt with exclude-blacklist narrowing (see `oxfmtExcludesForPick`).
 function oxfmtStep(excludes: List<String>): Config.Step = (Builtins.oxfmt) {
   exclude = excludes
@@ -256,6 +331,705 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
       }
     }
   )
+  let (
+    cpp = new Config.Group {
+      steps {
+        // Tier 1: shared Google style with DerivePointerAlignment: false from environment LLVM.
+        ["clang-format"] = (Builtins.clang_format) {
+          glob = cxxGlob
+          exclude = cppBuildExcludes
+          check = new Config.CommandSpec {
+            command = new Config.Command {
+              argv =
+                List(
+                  "clang-format",
+                  "--style=\(clangFormatStyle)",
+                  "--dry-run",
+                  "-Werror",
+                  "{{files}}",
+                )
+            }
+            effect = "read"
+          }
+          fix = new Config.CommandSpec {
+            command = new Config.Command {
+              argv = List("clang-format", "--style=\(clangFormatStyle)", "-i", "{{files}}")
+            }
+            effect = "write"
+          }
+          tests = new {
+            ["rejects right-aligned pointers (DerivePointerAlignment: false)"] = new Config.StepTest {
+              tmpdir = true
+              files = List("src/bad.cpp")
+              write {
+                ["src/bad.cpp"] =
+                  """
+                  int *f(int *p) {
+                    int *q = p;
+                    return q;
+                  }
+
+                  """
+              }
+              expect {
+                code = 1
+                diagnostics {
+                  new {
+                    path = "src/bad.cpp"
+                    line = 1
+                    severity = "error"
+                    rule = "-Wclang-format-violations"
+                    message = "code should be clang-formatted"
+                  }
+                }
+              }
+            }
+            ["accepts Google left-aligned style"] = new Config.StepTest {
+              tmpdir = true
+              files = List("src/good.cpp")
+              write {
+                ["src/good.cpp"] =
+                  """
+                  int* f(int* p) {
+                    int* q = p;
+                    return q;
+                  }
+
+                  """
+              }
+              expect { code = 0 }
+            }
+            ["formats C++26 module files (.cppm)"] = new Config.StepTest {
+              tmpdir = true
+              files = List("modules/demo.cppm")
+              write {
+                ["modules/demo.cppm"] =
+                  """
+                  export module demo;
+                  export int *f(int *p) { return p; }
+
+                  """
+              }
+              expect {
+                code = 1
+                diagnostics {
+                  new {
+                    path = "modules/demo.cppm"
+                    line = 2
+                    severity = "error"
+                    rule = "-Wclang-format-violations"
+                    message = "code should be clang-formatted"
+                  }
+                }
+              }
+            }
+            ["fixes formatting to Google left-aligned style"] = new Config.StepTest {
+              run = "fix"
+              tmpdir = true
+              files = List("src/fix.cpp")
+              write {
+                ["src/fix.cpp"] =
+                  """
+                  int *f(int *p) {
+                    int *q = p;
+                    return q;
+                  }
+
+                  """
+              }
+              expect {
+                code = 0
+                files {
+                  ["src/fix.cpp"] =
+                    """
+                    int* f(int* p) {
+                      int* q = p;
+                      return q;
+                    }
+
+                    """
+                }
+              }
+            }
+          }
+        }
+        // Tier 1: prevent repo-local .clang-format drift. Repos with no .clang-format skip this
+        // step automatically while clang-format still applies the shared style via --style=.
+        ["clang-format-config"] = new Config.Step {
+          glob = List("**/.clang-format", "**/_clang-format")
+          exclude = cppBuildExcludes
+          check = new Config.CommandSpec {
+            command =
+              #"""
+              sh -eu -c '
+              status=0
+              for f in "$@"; do
+                if [ ! -f "$f" ] || [ ! -r "$f" ]; then
+                  printf "clang-format-config: cannot read %s\n" "$f" >&2
+                  status=1
+                  continue
+                fi
+                if ! printf "%s" "$HK_CLANG_FORMAT_CONFIG" | cmp -s - "$f"; then
+                  printf "clang-format-config: %s drifts from shared hk-config style.\n" "$f" >&2
+                  printf "Remove %s (hk enforces --style=%s directly) or match hk-config/.clang-format.\n" "$f" "$HK_CLANG_FORMAT_STYLE" >&2
+                  status=1
+                fi
+              done
+              exit "$status"
+              ' sh {{files}}
+              """#
+            effect = "read"
+          }
+          env {
+            ["HK_CLANG_FORMAT_CONFIG"] = clangFormatConfig
+            ["HK_CLANG_FORMAT_STYLE"] = clangFormatStyle
+          }
+          tests = new {
+            ["rejects drifting repo-local .clang-format"] = new Config.StepTest {
+              tmpdir = true
+              files = List(".clang-format")
+              write {
+                [".clang-format"] =
+                  """
+                  ---
+                  BasedOnStyle: LLVM
+                  PointerAlignment: Right
+
+                  """
+              }
+              expect {
+                code = 1
+                stderr = "drifts from shared hk-config style"
+              }
+            }
+            ["accepts canonical shared .clang-format"] = new Config.StepTest {
+              tmpdir = true
+              files = List(".clang-format")
+              write { [".clang-format"] = clangFormatConfig }
+              expect { code = 0 }
+            }
+          }
+        }
+        // Tier 1: modern C++26 low-level -fno-exceptions clang-tidy using environment LLVM.
+        // Fails closed when compile_commands.json is missing, empty, or invalid JSON.
+        ["clang-tidy"] = new Config.Step {
+          glob = cxxSourceGlob
+          exclude = cppBuildExcludes
+          diagnostic_format = "gcc"
+          check = new Config.CommandSpec {
+            command =
+              #"""
+              sh -eu -c '
+              command -v clang-tidy >/dev/null 2>&1 || {
+                printf "clang-tidy: executable not found on PATH (expected environment LLVM clang-tidy)\n" >&2
+                exit 1
+              }
+              command -v jq >/dev/null 2>&1 || {
+                printf "clang-tidy: jq not found on PATH (required to validate compile_commands.json)\n" >&2
+                exit 1
+              }
+              db=""
+              if [ "${CLANG_TIDY_BUILD_DIR+set}" = "set" ] && [ -n "$CLANG_TIDY_BUILD_DIR" ]; then
+                if [ ! -f "$CLANG_TIDY_BUILD_DIR/compile_commands.json" ]; then
+                  printf "clang-tidy: %s/compile_commands.json not found (from CLANG_TIDY_BUILD_DIR)\n" "$CLANG_TIDY_BUILD_DIR" >&2
+                  exit 1
+                fi
+                db="$CLANG_TIDY_BUILD_DIR"
+              else
+                for cand in . build/clang23-debug build/debug build; do
+                  if [ -f "$cand/compile_commands.json" ]; then
+                    db="$cand"
+                    break
+                  fi
+                done
+              fi
+              if [ -z "$db" ]; then
+                printf "clang-tidy: compile_commands.json not found (checked ./compile_commands.json, build/clang23-debug/compile_commands.json, build/debug/compile_commands.json, build/compile_commands.json).\n" >&2
+                printf "Configure a Clang CMake preset first (for example: cmake --preset clang23-debug) or set CLANG_TIDY_BUILD_DIR.\n" >&2
+                exit 1
+              fi
+              if ! jq -e "type == \"array\" and length > 0 and all(.[]; type == \"object\" and (.file | type == \"string\" and length > 0))" "$db/compile_commands.json" >/dev/null 2>&1; then
+                printf "clang-tidy: %s/compile_commands.json is empty or invalid JSON\n" "$db" >&2
+                exit 1
+              fi
+              if [ -f .clang-tidy ]; then
+                exec clang-tidy --quiet -p "$db" "$@"
+              else
+                exec clang-tidy --quiet -p "$db" --config="$HK_CLANG_TIDY_CONFIG" "$@"
+              fi
+              ' sh {{files}}
+              """#
+            effect = "read"
+          }
+          env {
+            ["HK_CLANG_TIDY_CONFIG"] = clangTidyConfig
+          }
+          tests = new {
+            local const makeCompDb =
+              #"""
+              dir=$(pwd -P)
+              printf '[{"directory":"%s","command":"clang++ -std=c++26 -fno-exceptions -c src/sample.cpp","file":"%s/src/sample.cpp"}]\n' "$dir" "$dir" > compile_commands.json
+              """#
+            ["fails clearly when compile_commands.json is missing"] = new Config.StepTest {
+              tmpdir = true
+              files = List("src/sample.cpp")
+              write { ["src/sample.cpp"] = "int main() { return 0; }\n" }
+              expect {
+                code = 1
+                stderr = "compile_commands.json not found"
+              }
+            }
+            ["fails clearly when compile_commands.json is empty"] = new Config.StepTest {
+              tmpdir = true
+              files = List("src/sample.cpp")
+              write {
+                ["compile_commands.json"] = "[]\n"
+                ["src/sample.cpp"] = "int main() { return 0; }\n"
+              }
+              expect {
+                code = 1
+                stderr = "is empty or invalid JSON"
+              }
+            }
+            ["fails clearly when CLANG_TIDY_BUILD_DIR lacks compile_commands.json"] = new Config
+              .StepTest {
+              tmpdir = true
+              files = List("src/sample.cpp")
+              before = makeCompDb
+              env { ["CLANG_TIDY_BUILD_DIR"] = "build/missing" }
+              write { ["src/sample.cpp"] = "int main() { return 0; }\n" }
+              expect {
+                code = 1
+                stderr = "build/missing/compile_commands.json not found"
+              }
+            }
+            ["rejects C-style cast violation with compile_commands.json"] = new Config.StepTest {
+              tmpdir = true
+              files = List("src/sample.cpp")
+              before = makeCompDb
+              write {
+                ["src/sample.cpp"] =
+                  """
+                  int main() {
+                    const double v = 1.5;
+                    return (int)v;
+                  }
+
+                  """
+              }
+              expect {
+                code = 1
+                diagnostics {
+                  new {
+                    path = "src/sample.cpp"
+                    line = 3
+                    severity = "error"
+                    rule = "modernize-avoid-c-style-cast,-warnings-as-errors"
+                    message = "C-style casts are discouraged"
+                  }
+                }
+              }
+            }
+            ["accepts clean C++26 translation unit with compile_commands.json"] = new Config
+              .StepTest {
+              tmpdir = true
+              files = List("src/sample.cpp")
+              before = makeCompDb
+              write { ["src/sample.cpp"] = "int main() { return 0; }\n" }
+              expect { code = 0 }
+            }
+          }
+        }
+        // Tier 2 (report-only per cs:D19): cppcheck lacks C++20/26 module and P2996 reflection
+        // support, so it excludes .cppm/.ixx (via Builtins.cppcheck.glob) and reports without
+        // failing the hook.
+        ["cppcheck"] = (Builtins.cppcheck) {
+          exclude = cppBuildExcludes
+          allow_failure = true
+          check = new Config.CommandSpec {
+            command = new Config.Command {
+              argv =
+                List(
+                  "cppcheck",
+                  "--error-exitcode=1",
+                  "--quiet",
+                  "--std=c++26",
+                  "--enable=warning,style,performance,portability",
+                  "--inline-suppr",
+                  "--suppress=missingIncludeSystem",
+                  "--template={file}:{line}:{column}: {severity}: {message} [{id}]",
+                  "{{files}}",
+                )
+            }
+            effect = "read"
+          }
+          tests = new {
+            ["reports out-of-bounds error with diagnostics"] = new Config.StepTest {
+              tmpdir = true
+              files = List("src/oob.cpp")
+              write {
+                ["src/oob.cpp"] =
+                  """
+                  int main() {
+                    int a[2] = {0, 0};
+                    a[2] = 1;
+                    return a[0];
+                  }
+
+                  """
+              }
+              expect {
+                code = 1
+                diagnostics {
+                  new {
+                    path = "src/oob.cpp"
+                    line = 3
+                    column = 4
+                    severity = "error"
+                    rule = "arrayIndexOutOfBounds"
+                    message = "accessed at index 2, which is out of bounds"
+                  }
+                }
+              }
+            }
+            ["accepts clean C++26 file"] = new Config.StepTest {
+              tmpdir = true
+              files = List("src/clean.cpp")
+              write {
+                ["src/clean.cpp"] =
+                  """
+                  int add(int a, int b) {
+                    return a + b;
+                  }
+
+                  """
+              }
+              expect { code = 0 }
+            }
+          }
+        }
+      }
+    }
+  )
+  let (
+    cmake = new Config.Group {
+      steps {
+        // Tier 1: gersemi (Rust-core wheels in 0.30+) instead of cmakefmt, because cmakefmt 2.4.0
+        // misformats real CMake files (corrupts aligned comment tables, explodes boolean if()
+        // expressions to one token per line with mismatched paren indent, and splits COMMAND args).
+        ["gersemi"] = new Config.Step {
+          glob = Builtins.cmake_format.glob
+          exclude = cppBuildExcludes + List("ports/**")
+          batch = true
+          check = new Config.CommandSpec {
+            command = new Config.Command {
+              argv = List("gersemi", "--check", "--diff", "{{files}}")
+            }
+            effect = "read"
+          }
+          fix = new Config.CommandSpec {
+            command = new Config.Command { argv = List("gersemi", "--in-place", "{{files}}") }
+            effect = "write"
+          }
+          tests = new {
+            ["rejects unformatted CMakeLists.txt"] = new Config.StepTest {
+              tmpdir = true
+              files = List("CMakeLists.txt")
+              write {
+                ["CMakeLists.txt"] = "PROJECT( demo )\nset(  X   1 )\n"
+              }
+              expect {
+                code = 1
+                stdout = "project(demo)"
+                files {
+                  ["CMakeLists.txt"] = "PROJECT( demo )\nset(  X   1 )\n"
+                }
+              }
+            }
+            ["accepts formatted CMakeLists.txt"] = new Config.StepTest {
+              tmpdir = true
+              files = List("CMakeLists.txt")
+              write {
+                ["CMakeLists.txt"] =
+                  "cmake_minimum_required(VERSION 3.31)\nproject(demo LANGUAGES CXX)\n"
+              }
+              expect { code = 0 }
+            }
+            ["fixes unformatted CMakeLists.txt in place"] = new Config.StepTest {
+              run = "fix"
+              tmpdir = true
+              files = List("CMakeLists.txt")
+              write {
+                ["CMakeLists.txt"] = "PROJECT( demo )\nset(  X   1 )\n"
+              }
+              expect {
+                code = 0
+                files {
+                  ["CMakeLists.txt"] = "project(demo)\nset(X 1)\n"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  )
+  let (
+    vcpkgSecurity = new Config.Group {
+      steps {
+        // Tier 1: enforce valid JSON and pinned 40-hex baselines in vcpkg manifests/configs.
+        ["vcpkg-baseline"] = new Config.Step {
+          glob = List("**/vcpkg.json", "**/vcpkg-configuration.json")
+          exclude = cppBuildExcludes + List("ports/**")
+          check = new Config.CommandSpec {
+            command =
+              #"""
+              sh -eu -c '
+              command -v jq >/dev/null 2>&1 || {
+                printf "vcpkg-baseline: jq not found on PATH\n" >&2
+                exit 1
+              }
+              is_sha() {
+                printf "%s" "$1" | grep -Eq "^[0-9a-f]{40}$"
+              }
+              check_config_obj() {
+                src="$1"
+                obj_filter="$2"
+                if ! jq -e "$obj_filter | type == \"object\"" "$src" >/dev/null 2>&1; then
+                  printf "vcpkg-baseline: %s has invalid vcpkg configuration object\n" "$src" >&2
+                  return 1
+                fi
+                def_kind=$(jq -r "$obj_filter | .\"default-registry\".kind // \"\"" "$src")
+                if [ -n "$def_kind" ] && [ "$def_kind" != "filesystem" ]; then
+                  def_base=$(jq -r "$obj_filter | .\"default-registry\".baseline // \"\"" "$src")
+                  if ! is_sha "$def_base"; then
+                    printf "vcpkg-baseline: %s default-registry (%s) must pin a 40-hex baseline\n" "$src" "$def_kind" >&2
+                    return 1
+                  fi
+                fi
+                bad_regs=$(jq -r "$obj_filter | (.registries // []) | to_entries[] | select((.value.kind // \"\") == \"git\" or (.value.kind // \"\") == \"builtin\") | select(((.value.baseline // \"\") | test(\"^[0-9a-f]{40}$\")) | not) | .key" "$src")
+                if [ -n "$bad_regs" ]; then
+                  printf "vcpkg-baseline: %s has git/builtin registry without a 40-hex baseline\n" "$src" >&2
+                  return 1
+                fi
+                return 0
+              }
+              status=0
+              for f in "$@"; do
+                if [ ! -f "$f" ] || [ ! -r "$f" ]; then
+                  printf "vcpkg-baseline: cannot read %s\n" "$f" >&2
+                  status=1
+                  continue
+                fi
+                if ! jq -e "type == \"object\"" "$f" >/dev/null 2>&1; then
+                  printf "vcpkg-baseline: %s is not a valid JSON object\n" "$f" >&2
+                  status=1
+                  continue
+                fi
+                base=$(basename "$f")
+                if [ "$base" = "vcpkg-configuration.json" ]; then
+                  check_config_obj "$f" "." || status=1
+                  continue
+                fi
+                has_bl=$(jq -r "has(\"builtin-baseline\")" "$f")
+                bl=$(jq -r ".\"builtin-baseline\" // \"\"" "$f")
+                if [ "$has_bl" = "true" ] && ! is_sha "$bl"; then
+                  printf "vcpkg-baseline: %s builtin-baseline must be a 40-hex commit SHA\n" "$f" >&2
+                  status=1
+                  continue
+                fi
+                if jq -e "has(\"vcpkg-configuration\")" "$f" >/dev/null 2>&1; then
+                  check_config_obj "$f" ".\"vcpkg-configuration\"" || status=1
+                fi
+                if ! jq -e "(.dependencies == null) or (.dependencies | type == \"array\")" "$f" >/dev/null 2>&1; then
+                  printf "vcpkg-baseline: %s dependencies field must be a JSON array\n" "$f" >&2
+                  status=1
+                  continue
+                fi
+                dep_count=$(jq -r "(.dependencies // []) | length" "$f")
+                if [ "$dep_count" -gt 0 ] && [ "$has_bl" != "true" ]; then
+                  cfg_bl=""
+                  sibling="$(dirname "$f")/vcpkg-configuration.json"
+                  if [ -f "$sibling" ] && jq -e "type == \"object\"" "$sibling" >/dev/null 2>&1; then
+                    cfg_bl=$(jq -r ".\"default-registry\".baseline // \"\"" "$sibling")
+                  fi
+                  if [ -z "$cfg_bl" ] && jq -e ".\"vcpkg-configuration\".\"default-registry\".baseline | type == \"string\"" "$f" >/dev/null 2>&1; then
+                    cfg_bl=$(jq -r ".\"vcpkg-configuration\".\"default-registry\".baseline" "$f")
+                  fi
+                  if ! is_sha "$cfg_bl"; then
+                    printf "vcpkg-baseline: %s declares %s dependencies without a 40-hex builtin-baseline\n" "$f" "$dep_count" >&2
+                    status=1
+                  fi
+                fi
+              done
+              exit "$status"
+              ' sh {{files}}
+              """#
+            effect = "read"
+          }
+          tests = new {
+            ["rejects vcpkg.json with dependencies and no builtin-baseline"] = new Config.StepTest {
+              tmpdir = true
+              files = List("vcpkg.json")
+              write {
+                ["vcpkg.json"] = "{\"name\": \"demo\", \"dependencies\": [\"ut\"]}\n"
+              }
+              expect {
+                code = 1
+                stderr = "without a 40-hex builtin-baseline"
+              }
+            }
+            ["rejects malformed builtin-baseline"] = new Config.StepTest {
+              tmpdir = true
+              files = List("vcpkg.json")
+              write {
+                ["vcpkg.json"] =
+                  "{\"name\": \"demo\", \"builtin-baseline\": \"not-a-sha\", \"dependencies\": [\"ut\"]}\n"
+              }
+              expect {
+                code = 1
+                stderr = "must be a 40-hex commit SHA"
+              }
+            }
+            ["rejects invalid JSON in vcpkg.json"] = new Config.StepTest {
+              tmpdir = true
+              files = List("vcpkg.json")
+              write { ["vcpkg.json"] = "{ invalid json\n" }
+              expect {
+                code = 1
+                stderr = "not a valid JSON object"
+              }
+            }
+            ["accepts vcpkg.json with pinned 40-hex builtin-baseline"] = new Config.StepTest {
+              tmpdir = true
+              files = List("vcpkg.json")
+              write {
+                ["vcpkg.json"] =
+                  "{\"name\": \"demo\", \"builtin-baseline\": \"245d37306671ea67d8f313081a81aae8079f8916\", \"dependencies\": [\"ut\"]}\n"
+              }
+              expect { code = 0 }
+            }
+            ["accepts baseline declared in sibling vcpkg-configuration.json"] = new Config.StepTest {
+              tmpdir = true
+              files = List("vcpkg.json", "vcpkg-configuration.json")
+              write {
+                ["vcpkg.json"] = "{\"name\": \"demo\", \"dependencies\": [\"ut\"]}\n"
+                ["vcpkg-configuration.json"] =
+                  "{\"default-registry\": {\"kind\": \"git\", \"repository\": \"https://github.com/microsoft/vcpkg\", \"baseline\": \"245d37306671ea67d8f313081a81aae8079f8916\"}}\n"
+              }
+              expect { code = 0 }
+            }
+          }
+        }
+        // Tier 1: OSV vulnerability scan on lockfiles and SPDX/CycloneDX/custom SBOMs.
+        ["osv-scanner"] = (Builtins.osv_scanner) {
+          glob =
+            Builtins.osv_scanner.glob
+              + List("**/*.spdx.json", "**/*.cdx.json", "**/osv-scanner-custom.json")
+          exclude = cppBuildExcludes
+          tests = new {
+            ["rejects vulnerable dependency in SPDX SBOM"] = new Config.StepTest {
+              tmpdir = true
+              files = List("deps.spdx.json")
+              write {
+                ["deps.spdx.json"] =
+                  """
+                  {
+                    "spdxVersion": "SPDX-2.3",
+                    "dataLicense": "CC0-1.0",
+                    "SPDXID": "SPDXRef-DOCUMENT",
+                    "name": "demo-vuln",
+                    "documentNamespace": "https://example.org/demo-vuln",
+                    "creationInfo": {
+                      "created": "2026-12-27T00:00:00Z",
+                      "creators": ["Tool: test"]
+                    },
+                    "packages": [
+                      {
+                        "name": "lodash",
+                        "SPDXID": "SPDXRef-lodash",
+                        "versionInfo": "4.17.15",
+                        "downloadLocation": "NOASSERTION",
+                        "externalRefs": [
+                          {
+                            "referenceCategory": "PACKAGE-MANAGER",
+                            "referenceType": "purl",
+                            "referenceLocator": "pkg:npm/lodash@4.17.15"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+
+                  """
+              }
+              expect {
+                code = 1
+                diagnostics {
+                  new {
+                    path = "deps.spdx.json"
+                    rule = "CVE-2021-23337"
+                    message = "lodash@4.17.15"
+                  }
+                }
+              }
+            }
+            ["accepts clean SPDX SBOM with no packages"] = new Config.StepTest {
+              tmpdir = true
+              files = List("deps.spdx.json")
+              write {
+                ["deps.spdx.json"] =
+                  """
+                  {
+                    "spdxVersion": "SPDX-2.3",
+                    "dataLicense": "CC0-1.0",
+                    "SPDXID": "SPDXRef-DOCUMENT",
+                    "name": "demo-clean",
+                    "documentNamespace": "https://example.org/demo-clean",
+                    "creationInfo": {
+                      "created": "2026-12-27T00:00:00Z",
+                      "creators": ["Tool: test"]
+                    },
+                    "packages": []
+                  }
+
+                  """
+              }
+              expect { code = 0 }
+            }
+          }
+        }
+        // Tier 2 (report-only per cs:D19): run osv-scanner directly on vcpkg.json WITHOUT
+        // --allow-no-lockfiles so it never passes silently while upstream google/osv-scalibr#1003
+        // lacks a vcpkg.json extractor. Promote to Tier 1 once osv-scanner extracts vcpkg.json.
+        ["vcpkg-osv"] = (Builtins.osv_scanner) {
+          glob = List("**/vcpkg.json")
+          exclude = cppBuildExcludes + List("ports/**")
+          allow_failure = true
+          check = new Config.CommandSpec {
+            command = new Config.Command {
+              argv = List("osv-scanner", "scan", "source", "--format", "sarif", "{{files}}")
+            }
+            effect = "read"
+          }
+          tests = new {
+            ["does not pass silently on vcpkg.json without extractor"] = new Config.StepTest {
+              tmpdir = true
+              files = List("vcpkg.json")
+              write {
+                ["vcpkg.json"] =
+                  "{\"name\": \"demo\", \"builtin-baseline\": \"245d37306671ea67d8f313081a81aae8079f8916\", \"dependencies\": [\"ut\"]}\n"
+              }
+              expect {
+                code = 128
+                stderr = "No package sources found"
+              }
+            }
+          }
+        }
+      }
+    }
+  )
     new {
       ["github-actions"] = githubActions
       // Standalone (not in the group): needs an actions.lock in the repo.
@@ -263,6 +1037,9 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
       ["shell"] = shell
       ["rust"] = rust
       ["bun"] = bun
+      ["cpp"] = cpp
+      ["cmake"] = cmake
+      ["vcpkg-security"] = vcpkgSecurity
       ["oxlint"] = (Builtins.ox_lint) {
         // Builtin `--deny-warnings`; also fail on stale `oxlint-ignore` directives.
         // Oxlint does not lint CSS/HTML — see https://oxc.rs/docs/guide/usage/linter.html
@@ -415,7 +1192,21 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
 /// Group keys searched when [pick] names a step that is not a top-level catalog key.
 /// Add new groups here when introducing a catalog group.
 local const catalogGroupNames =
-  List("github-actions", "shell", "rust", "bun", "tombi", "rumdl", "yaml", "mise", "hygiene", "hk")
+  List(
+    "github-actions",
+    "shell",
+    "rust",
+    "bun",
+    "tombi",
+    "rumdl",
+    "yaml",
+    "mise",
+    "hygiene",
+    "hk",
+    "cpp",
+    "cmake",
+    "vcpkg-security",
+  )
 
 /// Resolve a step name from inside a catalog group (not a top-level pick key).
 function findCatalogStep(
