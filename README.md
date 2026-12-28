@@ -223,7 +223,7 @@ module that can't be run may be longer. A library file without a suffix counts w
 | Variable | Default |
 | --- | --- |
 | `SCRIPT_REUSE_LIBRARY` | regular expression for library files: a `lib` or `libs` folder |
-| `SCRIPT_REUSE_SKIP` | regular expression for files to ignore: tests, fixtures, vendored and generated code, docs |
+| `SCRIPT_REUSE_SKIP` | regular expression for files to ignore: folders of tests, fixtures, vendored and generated code and docs, and the test files `test_*.py`, `*_test.py`, `*.test.mjs`, `*.test.ts` and `selftest.mjs`, unless `SCRIPT_REUSE_LIBRARY` matches them |
 | `SCRIPT_REUSE_BASE` | `origin/main` |
 
 ```pkl
