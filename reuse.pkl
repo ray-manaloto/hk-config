@@ -29,7 +29,7 @@ local program: String =
   SKIP = re.compile(
       os.environ.get("SCRIPT_REUSE_SKIP")
       or r"(^|/)(tests?|fixtures|vendor|third_party|generated|node_modules|docs|openwiki)/"
-      r"|(^|/)(test_[^/]+\.py|[^/]+(_test\.py|\.test\.(mjs|ts))|selftest\.mjs)$"
+      r"|^(?!(.*/)?libs?/)(.*/)?(test_[^/]+\.py|[^/]+(_test\.py|\.test\.(mjs|ts))|selftest\.mjs)$"
   )
   SUFFIXES = (".sh", ".bash", ".py", ".mjs")
   MAX_LINES = 25  # code lines a script may have without using a library

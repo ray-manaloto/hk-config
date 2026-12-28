@@ -140,6 +140,12 @@ steps = (picked) {
           0,
           "ok (no new copy",
         )
+      ["accepts a long Python script that imports a library file named like a test"] =
+        reuseTest(
+          "touch lib/load_test.py; { echo '#!/usr/bin/env python3'; echo 'from lib.load_test import x'; seq 30; } >tasks/new",
+          0,
+          "ok (no new copy",
+        )
       ["accepts long test files outside a test folder"] =
         reuseTest(
           """
@@ -156,14 +162,14 @@ steps = (picked) {
         reuseTest(
           """
           mkdir panel
-          for name in test_new.sh latest.py contest.mjs test.py selftest.mjs.py; do
+          for name in test_new.sh latest.py myselftest.mjs test.py selftest.mjs.py; do
             { echo '#!/bin/sh'; body 30 "$name"; echo __main__; } >"panel/$name"
           done
           """,
           1,
           """
-          script-reuse: panel/contest.mjs: 31 lines of code that use no library file (limit 25)
           script-reuse: panel/latest.py: 31 lines of code that use no library file (limit 25)
+          script-reuse: panel/myselftest.mjs: 31 lines of code that use no library file (limit 25)
           script-reuse: panel/selftest.mjs.py: 31 lines of code that use no library file (limit 25)
           script-reuse: panel/test.py: 31 lines of code that use no library file (limit 25)
           script-reuse: panel/test_new.sh: 31 lines of code that use no library file (limit 25)
