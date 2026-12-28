@@ -40,7 +40,8 @@ Checks: >-
   -readability-magic-numbers,
   -readability-use-std-min-max
 WarningsAsErrors: '*'
-HeaderFilterRegex: '^(include|src|modules)/'
+HeaderFilterRegex: '(^|/)(include|src|modules)/'
+ExcludeHeaderFilterRegex: '(^|/)(build|vcpkg_installed)/'
 CheckOptions:
   - key: misc-const-correctness.AnalyzeValues
     value: 'true'

@@ -74,7 +74,8 @@ clangTidyConfig: String =
     -readability-magic-numbers,
     -readability-use-std-min-max
   WarningsAsErrors: '*'
-  HeaderFilterRegex: '^(include|src|modules)/'
+  HeaderFilterRegex: '(^|/)(include|src|modules)/'
+  ExcludeHeaderFilterRegex: '(^|/)(build|vcpkg_installed)/'
   CheckOptions:
     - key: misc-const-correctness.AnalyzeValues
       value: 'true'
@@ -346,6 +347,7 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
                   "--style=\(clangFormatStyle)",
                   "--dry-run",
                   "-Werror",
+                  "--",
                   "{{files}}",
                 )
             }
@@ -353,7 +355,7 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
           }
           fix = new Config.CommandSpec {
             command = new Config.Command {
-              argv = List("clang-format", "--style=\(clangFormatStyle)", "-i", "{{files}}")
+              argv = List("clang-format", "--style=\(clangFormatStyle)", "-i", "--", "{{files}}")
             }
             effect = "write"
           }
@@ -469,7 +471,7 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
                   status=1
                   continue
                 fi
-                if ! printf "%s" "$HK_CLANG_FORMAT_CONFIG" | cmp -s - "$f"; then
+                if ! printf "%s" "$HK_CLANG_FORMAT_CONFIG" | cmp -s -- - "$f"; then
                   printf "clang-format-config: %s drifts from shared hk-config style.\n" "$f" >&2
                   printf "Remove %s (hk enforces --style=%s directly) or match hk-config/.clang-format.\n" "$f" "$HK_CLANG_FORMAT_STYLE" >&2
                   status=1
@@ -506,6 +508,12 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
               tmpdir = true
               files = List(".clang-format")
               write { [".clang-format"] = clangFormatConfig }
+              expect { code = 0 }
+            }
+            ["handles dash-prefixed path safely"] = new Config.StepTest {
+              tmpdir = true
+              files = List("-sub/.clang-format")
+              write { ["-sub/.clang-format"] = clangFormatConfig }
               expect { code = 0 }
             }
           }
@@ -548,10 +556,24 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
                 printf "Configure a Clang CMake preset first (for example: cmake --preset clang23-debug) or set CLANG_TIDY_BUILD_DIR.\n" >&2
                 exit 1
               fi
-              if ! jq -e "type == \"array\" and length > 0 and all(.[]; type == \"object\" and (.file | type == \"string\" and length > 0))" "$db/compile_commands.json" >/dev/null 2>&1; then
+              if ! jq -e "type == \"array\" and length > 0 and all(.[]; type == \"object\" and (.file | type == \"string\" and length > 0))" -- "$db/compile_commands.json" >/dev/null 2>&1; then
                 printf "clang-tidy: %s/compile_commands.json is empty or invalid JSON\n" "$db" >&2
                 exit 1
               fi
+              case "$db" in
+                -*) db="./$db" ;;
+              esac
+              first=1
+              for f in "$@"; do
+                if [ "$first" = "1" ]; then
+                  set --
+                  first=0
+                fi
+                case "$f" in
+                  -*) set -- "$@" "./$f" ;;
+                  *) set -- "$@" "$f" ;;
+                esac
+              done
               if [ -f .clang-tidy ]; then
                 exec clang-tidy --quiet -p "$db" "$@"
               else
@@ -568,7 +590,7 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
             local const makeCompDb =
               #"""
               dir=$(pwd -P)
-              printf '[{"directory":"%s","command":"clang++ -std=c++26 -fno-exceptions -c src/sample.cpp","file":"%s/src/sample.cpp"}]\n' "$dir" "$dir" > compile_commands.json
+              printf '[{"directory":"%s","command":"clang++ -std=c++26 -fno-exceptions -I%s/include -I%s/vcpkg_installed/include -c src/sample.cpp","file":"%s/src/sample.cpp"}]\n' "$dir" "$dir" "$dir" "$dir" > compile_commands.json
               """#
             ["fails clearly when compile_commands.json is missing"] = new Config.StepTest {
               tmpdir = true
@@ -603,7 +625,8 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
                 stderr = "build/missing/compile_commands.json not found"
               }
             }
-            ["rejects C-style cast violation with compile_commands.json"] = new Config.StepTest {
+            ["rejects modernize-use-nullptr violation with compile_commands.json"] = new Config
+              .StepTest {
               tmpdir = true
               files = List("src/sample.cpp")
               before = makeCompDb
@@ -611,8 +634,8 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
                 ["src/sample.cpp"] =
                   """
                   int main() {
-                    const double v = 1.5;
-                    return (int)v;
+                    int* p = 0;
+                    return p == nullptr ? 0 : 1;
                   }
 
                   """
@@ -622,10 +645,48 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
                 diagnostics {
                   new {
                     path = "src/sample.cpp"
-                    line = 3
+                    line = 2
                     severity = "error"
-                    rule = "modernize-avoid-c-style-cast,-warnings-as-errors"
-                    message = "C-style casts are discouraged"
+                    rule = "modernize-use-nullptr,-warnings-as-errors"
+                    message = "use nullptr"
+                  }
+                }
+              }
+            }
+            ["checks project headers while excluding vcpkg_installed headers"] = new Config.StepTest {
+              tmpdir = true
+              files = List("src/sample.cpp")
+              before = makeCompDb
+              write {
+                ["include/bad.hpp"] =
+                  """
+                  #pragma once
+                  inline int* bad_hdr() { return 0; }
+
+                  """
+                ["vcpkg_installed/include/third_party.hpp"] =
+                  """
+                  #pragma once
+                  inline int* tp_hdr() { return 0; }
+
+                  """
+                ["src/sample.cpp"] =
+                  """
+                  #include "bad.hpp"
+                  #include "third_party.hpp"
+                  int main() { return bad_hdr() == nullptr && tp_hdr() == nullptr ? 0 : 1; }
+
+                  """
+              }
+              expect {
+                code = 1
+                diagnostics {
+                  new {
+                    path = "include/bad.hpp"
+                    line = 2
+                    severity = "error"
+                    rule = "modernize-use-nullptr,-warnings-as-errors"
+                    message = "use nullptr"
                   }
                 }
               }
@@ -640,9 +701,9 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
             }
           }
         }
-        // Tier 2 (report-only per cs:D19): cppcheck lacks C++20/26 module and P2996 reflection
-        // support, so it excludes .cppm/.ixx (via Builtins.cppcheck.glob) and reports without
-        // failing the hook.
+        // Tier 2 (report-only per cs:D19; review-by: 2027-06-30): cppcheck 2.21 lacks C++20/26
+        // module and P2996 reflection support, so it excludes .cppm/.ixx (via Builtins.cppcheck.glob)
+        // and reports without failing the hook.
         ["cppcheck"] = (Builtins.cppcheck) {
           exclude = cppBuildExcludes
           allow_failure = true
@@ -723,12 +784,12 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
           batch = true
           check = new Config.CommandSpec {
             command = new Config.Command {
-              argv = List("gersemi", "--check", "--diff", "{{files}}")
+              argv = List("gersemi", "--check", "--diff", "--", "{{files}}")
             }
             effect = "read"
           }
           fix = new Config.CommandSpec {
-            command = new Config.Command { argv = List("gersemi", "--in-place", "{{files}}") }
+            command = new Config.Command { argv = List("gersemi", "--in-place", "--", "{{files}}") }
             effect = "write"
           }
           tests = new {
@@ -789,27 +850,19 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
                 printf "vcpkg-baseline: jq not found on PATH\n" >&2
                 exit 1
               }
-              is_sha() {
-                printf "%s" "$1" | grep -Eq "^[0-9a-f]{40}$"
-              }
               check_config_obj() {
                 src="$1"
                 obj_filter="$2"
-                if ! jq -e "$obj_filter | type == \"object\"" "$src" >/dev/null 2>&1; then
+                if ! jq -e "$obj_filter | type == \"object\"" -- "$src" >/dev/null 2>&1; then
                   printf "vcpkg-baseline: %s has invalid vcpkg configuration object\n" "$src" >&2
                   return 1
                 fi
-                def_kind=$(jq -r "$obj_filter | .\"default-registry\".kind // \"\"" "$src")
-                if [ -n "$def_kind" ] && [ "$def_kind" != "filesystem" ]; then
-                  def_base=$(jq -r "$obj_filter | .\"default-registry\".baseline // \"\"" "$src")
-                  if ! is_sha "$def_base"; then
-                    printf "vcpkg-baseline: %s default-registry (%s) must pin a 40-hex baseline\n" "$src" "$def_kind" >&2
-                    return 1
-                  fi
+                if ! jq -e "$obj_filter | ((has(\"default-registry\") | not) or (.\"default-registry\" == null) or ((.\"default-registry\" | type == \"object\") and (.\"default-registry\".kind | type == \"string\" and length > 0) and ((.\"default-registry\".kind == \"filesystem\") or (.\"default-registry\".baseline | type == \"string\" and test(\"\\\\A[0-9a-f]{40}\\\\z\")))))" -- "$src" >/dev/null 2>&1; then
+                  printf "vcpkg-baseline: %s default-registry must be an object with kind and (unless filesystem) a 40-hex baseline\n" "$src" >&2
+                  return 1
                 fi
-                bad_regs=$(jq -r "$obj_filter | (.registries // []) | to_entries[] | select((.value.kind // \"\") == \"git\" or (.value.kind // \"\") == \"builtin\") | select(((.value.baseline // \"\") | test(\"^[0-9a-f]{40}$\")) | not) | .key" "$src")
-                if [ -n "$bad_regs" ]; then
-                  printf "vcpkg-baseline: %s has git/builtin registry without a 40-hex baseline\n" "$src" >&2
+                if ! jq -e "$obj_filter | ((has(\"registries\") | not) or (.registries == null) or ((.registries | type == \"array\") and all(.registries[]; type == \"object\" and (.kind | type == \"string\" and length > 0) and (((.kind != \"git\") and (.kind != \"builtin\")) or (.baseline | type == \"string\" and test(\"\\\\A[0-9a-f]{40}\\\\z\"))))))" -- "$src" >/dev/null 2>&1; then
+                  printf "vcpkg-baseline: %s registries must be an array of objects with 40-hex baselines on git/builtin entries\n" "$src" >&2
                   return 1
                 fi
                 return 0
@@ -821,42 +874,55 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
                   status=1
                   continue
                 fi
-                if ! jq -e "type == \"object\"" "$f" >/dev/null 2>&1; then
+                if ! jq -e "type == \"object\"" -- "$f" >/dev/null 2>&1; then
                   printf "vcpkg-baseline: %s is not a valid JSON object\n" "$f" >&2
                   status=1
                   continue
                 fi
-                base=$(basename "$f")
+                base=$(basename -- "$f")
                 if [ "$base" = "vcpkg-configuration.json" ]; then
                   check_config_obj "$f" "." || status=1
                   continue
                 fi
-                has_bl=$(jq -r "has(\"builtin-baseline\")" "$f")
-                bl=$(jq -r ".\"builtin-baseline\" // \"\"" "$f")
-                if [ "$has_bl" = "true" ] && ! is_sha "$bl"; then
-                  printf "vcpkg-baseline: %s builtin-baseline must be a 40-hex commit SHA\n" "$f" >&2
-                  status=1
-                  continue
+                if jq -e "has(\"builtin-baseline\")" -- "$f" >/dev/null 2>&1; then
+                  if ! jq -e ".\"builtin-baseline\" | type == \"string\" and test(\"\\\\A[0-9a-f]{40}\\\\z\")" -- "$f" >/dev/null 2>&1; then
+                    printf "vcpkg-baseline: %s builtin-baseline must be a 40-hex commit SHA\n" "$f" >&2
+                    status=1
+                    continue
+                  fi
+                  has_bl=true
+                else
+                  has_bl=false
                 fi
-                if jq -e "has(\"vcpkg-configuration\")" "$f" >/dev/null 2>&1; then
+                if jq -e "has(\"vcpkg-configuration\")" -- "$f" >/dev/null 2>&1; then
                   check_config_obj "$f" ".\"vcpkg-configuration\"" || status=1
                 fi
-                if ! jq -e "(.dependencies == null) or (.dependencies | type == \"array\")" "$f" >/dev/null 2>&1; then
+                if ! jq -e "(.dependencies == null) or (.dependencies | type == \"array\")" -- "$f" >/dev/null 2>&1; then
                   printf "vcpkg-baseline: %s dependencies field must be a JSON array\n" "$f" >&2
                   status=1
                   continue
                 fi
-                dep_count=$(jq -r "(.dependencies // []) | length" "$f")
+                dep_count=$(jq -r "(.dependencies // []) | length" -- "$f")
                 if [ "$dep_count" -gt 0 ] && [ "$has_bl" != "true" ]; then
-                  cfg_bl=""
-                  sibling="$(dirname "$f")/vcpkg-configuration.json"
-                  if [ -f "$sibling" ] && jq -e "type == \"object\"" "$sibling" >/dev/null 2>&1; then
-                    cfg_bl=$(jq -r ".\"default-registry\".baseline // \"\"" "$sibling")
+                  has_cfg_bl=false
+                  sibling="$(dirname -- "$f")/vcpkg-configuration.json"
+                  if [ -e "$sibling" ]; then
+                    if [ ! -f "$sibling" ] || [ ! -r "$sibling" ]; then
+                      printf "vcpkg-baseline: cannot read sibling %s\n" "$sibling" >&2
+                      status=1
+                      continue
+                    fi
+                    if ! check_config_obj "$sibling" "."; then
+                      status=1
+                      continue
+                    fi
+                    if jq -e ".\"default-registry\".baseline | type == \"string\" and test(\"\\\\A[0-9a-f]{40}\\\\z\")" -- "$sibling" >/dev/null 2>&1; then
+                      has_cfg_bl=true
+                    fi
+                  elif jq -e ".\"vcpkg-configuration\".\"default-registry\".baseline | type == \"string\" and test(\"\\\\A[0-9a-f]{40}\\\\z\")" -- "$f" >/dev/null 2>&1; then
+                    has_cfg_bl=true
                   fi
-                  if [ -z "$cfg_bl" ] && jq -e ".\"vcpkg-configuration\".\"default-registry\".baseline | type == \"string\"" "$f" >/dev/null 2>&1; then
-                    cfg_bl=$(jq -r ".\"vcpkg-configuration\".\"default-registry\".baseline" "$f")
-                  fi
-                  if ! is_sha "$cfg_bl"; then
+                  if [ "$has_cfg_bl" != "true" ]; then
                     printf "vcpkg-baseline: %s declares %s dependencies without a 40-hex builtin-baseline\n" "$f" "$dep_count" >&2
                     status=1
                   fi
@@ -891,6 +957,53 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
                 stderr = "must be a 40-hex commit SHA"
               }
             }
+            ["rejects trailing-newline builtin-baseline"] = new Config.StepTest {
+              tmpdir = true
+              files = List("vcpkg.json")
+              write {
+                ["vcpkg.json"] =
+                  "{\"name\": \"demo\", \"builtin-baseline\": \"245d37306671ea67d8f313081a81aae8079f8916\\n\", \"dependencies\": [\"ut\"]}\n"
+              }
+              expect {
+                code = 1
+                stderr = "must be a 40-hex commit SHA"
+              }
+            }
+            ["rejects malformed default-registry in vcpkg-configuration.json"] = new Config.StepTest {
+              tmpdir = true
+              files = List("vcpkg-configuration.json")
+              write {
+                ["vcpkg-configuration.json"] = "{\"default-registry\": \"bogus\"}\n"
+              }
+              expect {
+                code = 1
+                stderr = "default-registry must be an object"
+              }
+            }
+            ["rejects malformed or unpinned registries entry"] = new Config.StepTest {
+              tmpdir = true
+              files = List("vcpkg-configuration.json")
+              write {
+                ["vcpkg-configuration.json"] = "{\"registries\": [\"junk\", {\"kind\": \"git\"}]}\n"
+              }
+              expect {
+                code = 1
+                stderr = "registries must be an array of objects"
+              }
+            }
+            ["fails closed when sibling vcpkg-configuration.json is invalid"] = new Config.StepTest {
+              tmpdir = true
+              files = List("vcpkg.json")
+              write {
+                ["vcpkg.json"] =
+                  "{\"name\": \"demo\", \"dependencies\": [\"ut\"], \"vcpkg-configuration\": {\"default-registry\": {\"kind\": \"builtin\", \"baseline\": \"245d37306671ea67d8f313081a81aae8079f8916\"}}}\n"
+                ["vcpkg-configuration.json"] = "{ invalid json\n"
+              }
+              expect {
+                code = 1
+                stderr = "invalid vcpkg configuration object"
+              }
+            }
             ["rejects invalid JSON in vcpkg.json"] = new Config.StepTest {
               tmpdir = true
               files = List("vcpkg.json")
@@ -922,59 +1035,31 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
           }
         }
         // Tier 1: OSV vulnerability scan on lockfiles and SPDX/CycloneDX/custom SBOMs.
+        // Default StepTests stay offline-safe (no api.osv.dev calls); live CVE detection is
+        // exercised by `mise run test:online` (tests/online.pkl).
         ["osv-scanner"] = (Builtins.osv_scanner) {
           glob =
             Builtins.osv_scanner.glob
               + List("**/*.spdx.json", "**/*.cdx.json", "**/osv-scanner-custom.json")
           exclude = cppBuildExcludes
-          tests = new {
-            ["rejects vulnerable dependency in SPDX SBOM"] = new Config.StepTest {
-              tmpdir = true
-              files = List("deps.spdx.json")
-              write {
-                ["deps.spdx.json"] =
-                  """
-                  {
-                    "spdxVersion": "SPDX-2.3",
-                    "dataLicense": "CC0-1.0",
-                    "SPDXID": "SPDXRef-DOCUMENT",
-                    "name": "demo-vuln",
-                    "documentNamespace": "https://example.org/demo-vuln",
-                    "creationInfo": {
-                      "created": "2026-12-27T00:00:00Z",
-                      "creators": ["Tool: test"]
-                    },
-                    "packages": [
-                      {
-                        "name": "lodash",
-                        "SPDXID": "SPDXRef-lodash",
-                        "versionInfo": "4.17.15",
-                        "downloadLocation": "NOASSERTION",
-                        "externalRefs": [
-                          {
-                            "referenceCategory": "PACKAGE-MANAGER",
-                            "referenceType": "purl",
-                            "referenceLocator": "pkg:npm/lodash@4.17.15"
-                          }
-                        ]
-                      }
-                    ]
-                  }
-
-                  """
-              }
-              expect {
-                code = 1
-                diagnostics {
-                  new {
-                    path = "deps.spdx.json"
-                    rule = "CVE-2021-23337"
-                    message = "lodash@4.17.15"
-                  }
-                }
-              }
+          check = new Config.CommandSpec {
+            command = new Config.Command {
+              argv =
+                List(
+                  "osv-scanner",
+                  "scan",
+                  "source",
+                  "--allow-no-lockfiles",
+                  "--format",
+                  "sarif",
+                  "--",
+                  "{{files}}",
+                )
             }
-            ["accepts clean SPDX SBOM with no packages"] = new Config.StepTest {
+            effect = "read"
+          }
+          tests = new {
+            ["accepts clean SPDX SBOM with no packages (offline-safe)"] = new Config.StepTest {
               tmpdir = true
               files = List("deps.spdx.json")
               write {
@@ -999,16 +1084,17 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
             }
           }
         }
-        // Tier 2 (report-only per cs:D19): run osv-scanner directly on vcpkg.json WITHOUT
-        // --allow-no-lockfiles so it never passes silently while upstream google/osv-scalibr#1003
-        // lacks a vcpkg.json extractor. Promote to Tier 1 once osv-scanner extracts vcpkg.json.
+        // Tier 2 (report-only per cs:D19; review-by: 2027-06-30): run osv-scanner directly on
+        // vcpkg.json WITHOUT --allow-no-lockfiles so it never passes silently while upstream
+        // google/osv-scalibr#1003 lacks a vcpkg.json extractor. Promote to Tier 1 once
+        // osv-scanner extracts vcpkg.json.
         ["vcpkg-osv"] = (Builtins.osv_scanner) {
           glob = List("**/vcpkg.json")
           exclude = cppBuildExcludes + List("ports/**")
           allow_failure = true
           check = new Config.CommandSpec {
             command = new Config.Command {
-              argv = List("osv-scanner", "scan", "source", "--format", "sarif", "{{files}}")
+              argv = List("osv-scanner", "scan", "source", "--format", "sarif", "--", "{{files}}")
             }
             effect = "read"
           }

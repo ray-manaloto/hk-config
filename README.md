@@ -168,7 +168,11 @@ Step options, override reasons, and CLI flags live in [`helpers.pkl`](helpers.pk
   `./compile_commands.json`, `build/clang23-debug/`, `build/debug/`, `build/`). When none exists
   or the file is empty/invalid JSON, the step fails closed with a clear message and never passes
   silently. When a repository has no root `.clang-tidy`, the step applies the shared modern C++26,
-  low-level, `-fno-exceptions` profile in [`.clang-tidy`](.clang-tidy).
+  low-level, `-fno-exceptions` profile in [`.clang-tidy`](.clang-tidy) (checking project headers
+  via `HeaderFilterRegex` while excluding `build/` and `vcpkg_installed/` via
+  `ExcludeHeaderFilterRegex`).
+- **Offline vs live step tests:** `mise run test` (`tests/hk.pkl`) is offline-safe; live
+  `api.osv.dev` SPDX CVE detection runs via `mise run test:online` (`tests/online.pkl`).
 - **Tier 1 vs Tier 2 (`cs:D19`):** `clang-format`, `clang-format-config`, `clang-tidy`,
   `gersemi`, `vcpkg-baseline`, and `osv-scanner` are Tier 1 (fail the hook). `cppcheck` and
   `vcpkg-osv` set `allow_failure = true` (Tier 2, report-only): `cppcheck 2.21` lacks C++20/26

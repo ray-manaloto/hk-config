@@ -26,22 +26,28 @@ steps = (picked) {
       )
   }
   ["clang-tidy-config-sync"] = new Step {
-    glob = List(".clang-tidy")
+    // Watch helpers.pkl too so pre-push catches drift even when only helpers.pkl changes.
+    glob = List(".clang-format", ".clang-tidy", "helpers.pkl")
     check = new CommandSpec {
       command =
         #"""
         sh -eu -c '
-        for f in "$@"; do
-          if ! printf "%s" "$HK_CLANG_TIDY_CONFIG" | cmp -s - "$f"; then
-            printf "clang-tidy-config-sync: %s drifts from helpers.clangTidyConfig\n" "$f" >&2
-            exit 1
-          fi
-        done
-        ' sh {{files}}
+        status=0
+        if ! printf "%s" "$HK_CLANG_FORMAT_CONFIG" | cmp -s -- - .clang-format; then
+          printf "clang-tidy-config-sync: .clang-format drifts from helpers.clangFormatConfig\n" >&2
+          status=1
+        fi
+        if ! printf "%s" "$HK_CLANG_TIDY_CONFIG" | cmp -s -- - .clang-tidy; then
+          printf "clang-tidy-config-sync: .clang-tidy drifts from helpers.clangTidyConfig\n" >&2
+          status=1
+        fi
+        exit "$status"
+        '
         """#
       effect = "read"
     }
     env {
+      ["HK_CLANG_FORMAT_CONFIG"] = helpers.clangFormatConfig
       ["HK_CLANG_TIDY_CONFIG"] = helpers.clangTidyConfig
     }
   }
