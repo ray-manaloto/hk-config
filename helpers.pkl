@@ -588,7 +588,7 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
                 esac
               done
               if [ "$has_headers" = "1" ]; then
-                tu_list=$(jq -rn --slurpfile db "$db/compile_commands.json" --arg phys "$phys_root" --arg log "$log_root" --arg dbdir "$db_phys" "$HK_TIDY_TU_JQ" -- "$@")
+                tu_list=$(jq -rn --slurpfile db "$db/compile_commands.json" --arg phys "$phys_root" --arg log "$log_root" --arg dbdir "$db_phys" --args -- "$HK_TIDY_TU_JQ" "$@")
                 set --
                 saved_ifs=${IFS-}
                 nl="
@@ -856,6 +856,42 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
                 }
               }
             }
+            ["retains explicit source files edited alongside a header"] = new Config.StepTest {
+              tmpdir = true
+              files = List("include/good.hpp", "src/extra.cpp")
+              before = makeCompDb
+              write {
+                ["include/good.hpp"] =
+                  """
+                  #pragma once
+                  inline int* good_hdr() { return nullptr; }
+
+                  """
+                ["src/sample.cpp"] =
+                  """
+                  #include "good.hpp"
+                  int main() { return good_hdr() == nullptr ? 0 : 1; }
+
+                  """
+                ["src/extra.cpp"] =
+                  """
+                  int* bad_extra() { return 0; }
+
+                  """
+              }
+              expect {
+                code = 1
+                diagnostics {
+                  new {
+                    path = "src/extra.cpp"
+                    line = 1
+                    severity = "error"
+                    rule = "modernize-use-nullptr,-warnings-as-errors"
+                    message = "use nullptr"
+                  }
+                }
+              }
+            }
             ["accepts clean header-only change via compile_commands.json"] = new Config.StepTest {
               tmpdir = true
               files = List("include/good.hpp")
@@ -1071,6 +1107,68 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
                 fi
                 return 0
               }
+              nl="
+              "
+              seen_manifests=""
+              already_checked() {
+                key="${1#./}"
+                case "$seen_manifests" in
+                  *"$nl$key$nl"*) return 0 ;;
+                  *) seen_manifests="${seen_manifests}${nl}${key}${nl}"; return 1 ;;
+                esac
+              }
+              validate_manifest() {
+                mf="$1"
+                case "$mf" in
+                  -*) mf="./$mf" ;;
+                esac
+                if [ ! -f "$mf" ] || [ ! -r "$mf" ]; then
+                  printf "vcpkg-baseline: cannot read %s\n" "$mf" >&2
+                  return 1
+                fi
+                if ! jq -s -e "length == 1 and (.[0] | type == \"object\")" -- "$mf" >/dev/null 2>&1; then
+                  printf "vcpkg-baseline: %s is not a valid JSON object\n" "$mf" >&2
+                  return 1
+                fi
+                has_sibling=false
+                sibling="$(dirname -- "$mf")/vcpkg-configuration.json"
+                if [ -e "$sibling" ] || [ -L "$sibling" ]; then
+                  if [ ! -f "$sibling" ] || [ ! -r "$sibling" ]; then
+                    printf "vcpkg-baseline: cannot read sibling %s\n" "$sibling" >&2
+                    return 1
+                  fi
+                  if ! check_config_obj "$sibling" ""; then
+                    return 1
+                  fi
+                  has_sibling=true
+                fi
+                if jq -s -e ".[0] | has(\"vcpkg-configuration\")" -- "$mf" >/dev/null 2>&1; then
+                  if ! check_config_obj "$mf" "vcpkg-configuration"; then
+                    return 1
+                  fi
+                fi
+                if jq -s -e ".[0] | has(\"configuration\")" -- "$mf" >/dev/null 2>&1; then
+                  if ! check_config_obj "$mf" "configuration"; then
+                    return 1
+                  fi
+                fi
+                if [ "$has_sibling" = "true" ]; then
+                  err=$(jq -n -r --arg has_sibling true --slurpfile m "$mf" --slurpfile c "$sibling" "$HK_VCPKG_MANIFEST_JQ") || {
+                    printf "vcpkg-baseline: %s failed manifest validation\n" "$mf" >&2
+                    return 1
+                  }
+                else
+                  err=$(jq -n -r --arg has_sibling false --slurpfile m "$mf" --argjson c null "$HK_VCPKG_MANIFEST_JQ") || {
+                    printf "vcpkg-baseline: %s failed manifest validation\n" "$mf" >&2
+                    return 1
+                  }
+                fi
+                if [ -n "$err" ]; then
+                  printf "vcpkg-baseline: %s %s\n" "$mf" "$err" >&2
+                  return 1
+                fi
+                return 0
+              }
               status=0
               for f in "$@"; do
                 case "$f" in
@@ -1088,43 +1186,20 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
                 fi
                 base=$(basename -- "$f")
                 if [ "$base" = "vcpkg-configuration.json" ]; then
-                  check_config_obj "$f" "" || status=1
+                  if ! check_config_obj "$f" ""; then
+                    status=1
+                    continue
+                  fi
+                  manifest="$(dirname -- "$f")/vcpkg.json"
+                  if [ -e "$manifest" ] || [ -L "$manifest" ]; then
+                    if ! already_checked "$manifest"; then
+                      validate_manifest "$manifest" || status=1
+                    fi
+                  fi
                   continue
                 fi
-                has_sibling=false
-                sibling="$(dirname -- "$f")/vcpkg-configuration.json"
-                if [ -e "$sibling" ] || [ -L "$sibling" ]; then
-                  if [ ! -f "$sibling" ] || [ ! -r "$sibling" ]; then
-                    printf "vcpkg-baseline: cannot read sibling %s\n" "$sibling" >&2
-                    status=1
-                    continue
-                  fi
-                  if ! check_config_obj "$sibling" ""; then
-                    status=1
-                    continue
-                  fi
-                  has_sibling=true
-                fi
-                if jq -s -e ".[0] | has(\"vcpkg-configuration\")" -- "$f" >/dev/null 2>&1; then
-                  if ! check_config_obj "$f" "vcpkg-configuration"; then
-                    status=1
-                    continue
-                  fi
-                fi
-                if jq -s -e ".[0] | has(\"configuration\")" -- "$f" >/dev/null 2>&1; then
-                  if ! check_config_obj "$f" "configuration"; then
-                    status=1
-                    continue
-                  fi
-                fi
-                if [ "$has_sibling" = "true" ]; then
-                  err=$(jq -n -r --arg has_sibling true --slurpfile m "$f" --slurpfile c "$sibling" "$HK_VCPKG_MANIFEST_JQ")
-                else
-                  err=$(jq -n -r --arg has_sibling false --slurpfile m "$f" --argjson c null "$HK_VCPKG_MANIFEST_JQ")
-                fi
-                if [ -n "$err" ]; then
-                  printf "vcpkg-baseline: %s %s\n" "$f" "$err" >&2
-                  status=1
+                if ! already_checked "$f"; then
+                  validate_manifest "$f" || status=1
                 fi
               done
               exit "$status"
@@ -1462,6 +1537,19 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
               expect {
                 code = 1
                 stderr = "registries must be an array of objects"
+              }
+            }
+            ["rejects vcpkg-configuration.json-only edit that uncovers sibling vcpkg.json dependency"] = new Config
+              .StepTest {
+              tmpdir = true
+              files = List("vcpkg-configuration.json")
+              write {
+                ["vcpkg.json"] = "{\"name\": \"demo\", \"dependencies\": [\"ut\"]}\n"
+                ["vcpkg-configuration.json"] = "{\"default-registry\": null, \"registries\": []}\n"
+              }
+              expect {
+                code = 1
+                stderr = "unmatched by pinned registries while default-registry is null"
               }
             }
           }
