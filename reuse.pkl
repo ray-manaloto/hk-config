@@ -37,11 +37,11 @@ local program: String =
   SAME = 0.6  # equal share of two functions with one name that makes a copy; other functions score 0.51 or less
   SHORT = 20  # words; a shorter function is no copy
   ENTRY = {"main", "usage", "_parser", "build_parser"}
-  IMPORT = re.compile(r"^\s*(?:from ([\w.]+) import \(?([\w, ]*)|import ([\w., ]+))", re.M)
+  IMPORT = re.compile(r"^\s*(?:from ([\w.]+) import (?:\(((?:#.*\n|[^)#])*)|([\w, ]*))|import ([\w., ]+))", re.M)
   DYNAMIC = re.compile(r"\bimport_module\b|\bimportlib\.util\b|^\s*from \.", re.M)
   MESSAGE = re.compile(r"\s*(?:(?:echo|printf) [^|(]*|print\(.*)")  # a file named in a message is not used
   FUNCTION = re.compile(
-      r"^(?:function )?([A-Za-z_][\w-]*) ?\(\) ?\{(.*(?:\n(?:[ \t].*)?)*)"
+      r"^(?:function[ \t]+([\w-]+)[ \t]*(?:\([ \t]*\))?|([A-Za-z_][\w-]*)[ \t]*\([ \t]*\))\s*\{(.*(?:\n(?:[ \t].*)?)*)"
       r"|^(?:async )?def (\w+)(\(.*(?:\n(?:[ \t)].*)?)*)",
       re.M,
   )
@@ -59,19 +59,20 @@ local program: String =
 
 
   def scripts(commit):
-      """{path: text} of every script: a script suffix, or executable with a shebang."""
+      """{path: text} of every script: a script suffix, or executable with a shebang. Libraries may be only sourced."""
       entries = []
       for row in git("ls-tree", "-r", "-z", commit).decode(errors="surrogateescape").split("\0"):
           meta, _, path = row.partition("\t")
           named = meta.startswith("100") and path.endswith(SUFFIXES)
-          if (named or meta.startswith("100755")) and not SKIP.search(path):
+          sourced = meta.startswith("100") and LIBRARY.search(path) and "." not in path.rsplit("/", 1)[-1]
+          if (named or sourced or meta.startswith("100755")) and not SKIP.search(path):
               entries.append((meta.split()[2], path, named))
       raw = git("cat-file", "--batch", data="".join(f"{sha}\n" for sha, _, _ in entries).encode())
       found, at = {}, 0
       for _, path, named in entries:
           start = raw.index(b"\n", at) + 1
           end = start + int(raw[at:start].split()[2])
-          if named or raw.startswith(b"#!", start):
+          if named or raw.startswith((b"#!", b"# shellcheck "), start):
               found[path] = raw[start:end].decode(errors="replace")
           at = end + 1
       return found
@@ -84,10 +85,11 @@ local program: String =
 
   def imported(body):
       """The modules that Python code imports, `from a import b` also as `a.b`."""
-      for source, members, plain in IMPORT.findall(body):
+      for source, several, members, plain in IMPORT.findall(body.replace("\\\n", " ")):
           yield from (part.split()[0] for part in plain.split(",") if part.strip())
           if source:
               yield source
+              members = re.sub("#.*", "", several) or members
               yield from (f"{source}.{part.split()[0]}" for part in members.split(",") if part.strip())
 
 
@@ -110,7 +112,7 @@ local program: String =
           if path.endswith(".py") and not text.startswith("#!") and "__main__" not in text:
               continue
           body = "\n".join(line for line in code(text) if not MESSAGE.fullmatch(line))
-          used = {*re.findall(r"/([\w.-]+\.\w+)", body), *re.findall(r"[\w.-]+/[\w.-]+\.\w+", body)}
+          used = {*re.findall(r"/([\w.-]+)", body), *re.findall(r"(?<![\w.-])(?=([\w.-]+/[\w.-]+))", body)}
           if names.isdisjoint(used) and modules.isdisjoint(imported(body)) and not DYNAMIC.search(body):
               found[path] = len(code(text))
       return found
@@ -120,7 +122,8 @@ local program: String =
   def functions(text):
       """{(language, name): its words} of the top-level functions, without comments and docstrings."""
       found = {}
-      for shell, shell_body, name, body in FUNCTION.findall(text):
+      for word, plain, shell_body, name, body in FUNCTION.findall(text):
+          shell = word or plain
           body = re.sub(r'(?s)""".*?"""', "", re.sub(r"(?m)(^|[ \t])#.*", "", shell_body or body))
           words = tuple(re.findall(r"\w+|[^\w\s]", body))
           if len(words) >= SHORT and (shell or name) not in ENTRY:
@@ -141,7 +144,7 @@ local program: String =
       changed = sorted(path for path in {*old, *new} if old.get(path) != new.get(path))
       now = {(path, *item) for path in changed for item in functions(new.get(path, "")).items()}
       before = {(path, *item) for path in changed for item in functions(old.get(path, "")).items()}
-      moved = {item[1:] for item in before - now}
+      moved = {(key, words) for path, key, words in before if key not in functions(new.get(path, ""))}
       for path, key, words in sorted(now - before):
           if (key, words) in moved:
               continue
@@ -201,13 +204,16 @@ local program: String =
 
 
   def new_blocks(old, new):
-      """Blocks that more files hold than before. A pair of files must also share a block's length more than before."""
+      """Blocks that more files hold than before, when the two files also share more than before or lines that only one had."""
 
       def shared(found):
           total = collections.Counter()
           for lines, one, two in found:
               total[frozenset((one[0], two[0]))] += lines
           return total
+
+      def lines_of(tree, path):
+          return set(flat(tree.get(path, "")).split("\n"))
 
       def holders(tree, texts):
           return sum(any(text in flat(whole) for text in texts) for whole in tree.values())
@@ -219,9 +225,10 @@ local program: String =
       was, now = shared(before), shared(after)
       for lines, one, two in after:
           pair = frozenset((one[0], two[0]))
-          if now[pair] - was[pair] < BLOCK:
-              continue
           texts = {flat("\n".join(new[path].split("\n")[start - 1 : end])) for path, start, end in (one, two)}
+          spread = lines_of(old, one[0]) ^ lines_of(old, two[0])  # lines that only one of the two files held
+          if now[pair] - was[pair] < BLOCK and all(sum(x in spread for x in text.split("\n")) < BLOCK for text in texts):
+              continue
           if holders(new, texts) > holders(old, texts):
               yield f"{one[0]}:{one[1]} repeats {lines} lines of {two[0]}:{two[1]}"
 
@@ -266,6 +273,9 @@ local program: String =
       print(f"script-reuse: ok ({'justified: ' + ' '.join(reasons) if problems else 'no new copy or stand-alone script'})")
 
 
-  for commit in pushed():
+  commits = pushed()
+  for commit in commits:
       check(commit)
+  if not commits:
+      print("script-reuse: ok (no commit pushed)")
   """#
