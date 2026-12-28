@@ -5,6 +5,7 @@ min_version = "2026.12.20"
 
 [tools]
 hk = "2.19.0"
+jscpd = "5.4.4" # script-reuse
 # test deps for the bun and gh-actions-lock catalog entries (tests/hk.pkl)
 bun = "1.5.0"
 pkl = "0.33.2"

@@ -23,6 +23,7 @@ steps = (picked) {
         ".config/hk.local.pkl",
         "presets.pkl",
         "helpers.pkl",
+        "reuse.pkl",
       )
   }
   ["clang-tidy-config-sync"] = new Step {

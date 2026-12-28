@@ -15,6 +15,7 @@ local const picked =
     "agnix"
     "bun-check"
     "gh-actions-lock"
+    "script-reuse"
     "clang-format"
     "clang-format-config"
     "clang-tidy"
@@ -25,7 +26,224 @@ local const picked =
     "vcpkg-osv"
   })
 
+/// A repository whose main holds a library; `change` then commits to a branch.
+local function branch(change: String): String =
+  #"""
+  exec >/dev/null
+  export HK=0 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
+  body() { for i in $(seq "$1"); do echo "step_$i --from \"$2\" --to target_$i"; done; }
+  git init --quiet
+  mkdir lib tasks
+  { echo '#!/bin/sh'; echo 'retry() {'; body 9 one | sed 's/^/  /'; echo '}'; } >lib/retry.sh
+  { echo '#!/bin/sh'; body 40 two; } >tasks/old
+  sed -n 1,12p tasks/old >tasks/twin
+  cp lib/retry.sh tasks/again
+  chmod +x tasks/*
+  git add . && git commit --quiet -m base
+  git update-ref refs/remotes/origin/main HEAD
+  \#(change)
+  if [ -e tasks/new ]; then chmod +x tasks/new; fi
+  git add . && git commit --quiet --allow-empty -m "${message:-change}"
+  """#
+
+local function reuseTest(change: String, status: Int, text: String): StepTest = new StepTest {
+  tmpdir = true
+  before = branch(change)
+  files = List("lib/retry.sh")
+  expect {
+    code = status
+    when (status == 0) { stdout = text }
+    when (status != 0) { stderr = text }
+  }
+}
+
+local const longScript = "{ echo '#!/bin/sh'; body 30 three; } >tasks/new"
+
+/// `rows` writes `<local ref> <local sha> <remote ref> <remote sha>` for the branches `trunk` and `topic`.
+local function pushedTest(rows: String, status: Int, text: String): StepTest = (
+  reuseTest(longScript, status, text)
+) {
+  before =
+    super.before
+      + "\n"
+      + #"""
+      git branch topic && git branch trunk origin/main
+      none=0000000000000000000000000000000000000000
+      row() { echo "refs/heads/$1 $(git rev-parse "refs/heads/$1") refs/heads/$1 $none"; }
+      gone() { echo "(delete) $none refs/heads/gone $(git rev-parse refs/heads/trunk)"; }
+      { \#(rows); } >pushed
+      """#
+}
+
 steps = (picked) {
+  ["script-reuse"] = (picked["script-reuse"]) {
+    tests = new {
+      ["accepts a long script that uses the library"] =
+        reuseTest(longScript + "; echo '. ../lib/retry.sh' >>tasks/new", 0, "ok (no new copy")
+      ["accepts a change without scripts"] =
+        reuseTest("echo text >notes.txt", 0, "ok (no script changed)")
+      ["accepts a long Python script that imports the library"] =
+        reuseTest(
+          "touch lib/names.py; { echo '#!/usr/bin/env python3'; echo 'from lib.names import x'; seq 30; } >tasks/new",
+          0,
+          "ok (no new copy",
+        )
+      ["accepts names imported over several lines"] =
+        reuseTest(
+          #"""
+          touch lib/names.py
+          { printf '#!/usr/bin/env python3\nfrom lib import (\n    names,  # (all)\n)\n'; seq 30; } >tasks/new
+          """#,
+          0,
+          "ok (no new copy",
+        )
+      ["accepts an import after a line continuation"] =
+        reuseTest(
+          #"""
+          touch lib/names.py
+          { printf '#!/usr/bin/env python3\nfrom lib import \\\n    names\n'; seq 30; } >tasks/new
+          """#,
+          0,
+          "ok (no new copy",
+        )
+      ["accepts an executable library file without a suffix"] =
+        reuseTest(
+          "echo '#!/bin/sh' >lib/common; chmod +x lib/common; "
+            + longScript
+            + "; echo '. ./lib/common' >>tasks/new",
+          0,
+          "ok (no new copy",
+        )
+      ["accepts a sourced library file without a suffix"] =
+        reuseTest(
+          "echo '# shellcheck shell=sh' >lib/common; "
+            + longScript
+            + "; echo '. ./lib/common' >>tasks/new",
+          0,
+          "ok (no new copy",
+        )
+      ["accepts the same edit in two old copies"] =
+        reuseTest(
+          """
+          sed '2,12s/two/nine/' tasks/old >edited && cat edited >tasks/old
+          sed '2,12s/two/nine/' tasks/twin >edited && cat edited >tasks/twin
+          rm edited
+          """,
+          0,
+          "ok (no new copy",
+        )
+      ["accepts an old script under a new name"] =
+        reuseTest("git mv tasks/old tasks/older; echo true >>tasks/older", 0, "ok (no new copy")
+      ["accepts a copied function that only moved"] =
+        reuseTest(
+          "sed 1d tasks/again >>tasks/old; git rm --quiet tasks/again",
+          0,
+          "ok (no new copy",
+        )
+      ["rejects a long script that stands alone"] =
+        reuseTest(longScript, 1, "tasks/new: 30 lines of code that use no library file (limit 25)")
+      ["rejects a second copy of a library function"] =
+        reuseTest(
+          "sed 's/target_3/other_3/;s/target_6/other_6/' lib/retry.sh >tasks/new",
+          1,
+          "tasks/new: retry() is already in lib/retry.sh",
+        )
+      ["rejects a second copy with the brace on its own line"] =
+        reuseTest(
+          #"""
+          { printf '#!/bin/sh\nretry()\n{\n'; sed '1,2d;s/target_3/other_3/;s/target_6/other_6/' lib/retry.sh; } >tasks/new
+          """#,
+          1,
+          "tasks/new: retry() is already in lib/retry.sh",
+        )
+      ["rejects a second copy after the word function"] =
+        reuseTest(
+          "sed 's/^retry() {/function retry {/;s/target_3/other_3/;s/target_6/other_6/' lib/retry.sh >tasks/new",
+          1,
+          "tasks/new: retry() is already in lib/retry.sh",
+        )
+      ["rejects the old text of a library function that was edited"] =
+        reuseTest(
+          "cp lib/retry.sh tasks/new; sed 's/target_3/other_3/' tasks/new >lib/retry.sh",
+          1,
+          "tasks/new: retry() is already in lib/retry.sh",
+        )
+      ["rejects a second copy of a Python function"] =
+        reuseTest(
+          """
+          { echo 'async def load(path):'; for i in 1 2 3 4 5; do echo "    await step_$i(path, $i)"; done; } >lib/load.py
+          cp lib/load.py tasks/load.py
+          """,
+          1,
+          "tasks/load.py: load() is already in lib/load.py",
+        )
+      ["rejects a block copied from another script"] =
+        reuseTest("{ echo '#!/bin/sh'; sed -n 20,31p tasks/old; } >tasks/new", 1, "repeats")
+      ["rejects a third copy of a block"] = reuseTest("cp tasks/twin tasks/new", 1, "repeats")
+      ["rejects a new copy when an old one goes"] =
+        reuseTest(
+          "git rm --quiet tasks/twin; { echo '#!/bin/sh'; sed -n 20,28p tasks/old; } >tasks/new",
+          1,
+          "repeats",
+        )
+      ["rejects a new copy that replaces another between the same files"] =
+        reuseTest("{ echo '#!/bin/sh'; sed -n 20,30p tasks/old; } >tasks/twin", 1, "repeats")
+      ["rejects a script that only names a library file in a message"] =
+        reuseTest(
+          longScript + "; echo 'echo see lib/retry.sh' >>tasks/new",
+          1,
+          "tasks/new: 31 lines",
+        )
+      ["uses the project's own library folder"] = (
+        reuseTest(
+          "mkdir shared; { echo '#!/bin/sh'; body 30 three; } >shared/new.sh",
+          0,
+          "ok (no new copy",
+        )
+      ) {
+        env { ["SCRIPT_REUSE_LIBRARY"] = "^shared/" }
+      }
+      ["checks the end of hk's range and not HEAD"] = (
+        reuseTest(longScript, 1, "tasks/new: 30 lines")
+      ) {
+        before =
+          super.before
+            + "\ngit update-ref refs/heads/pushed HEAD && git checkout --quiet --detach origin/main"
+        env { ["HK_TO_REF"] = "pushed" }
+      }
+      ["accepts a stated reason"] =
+        reuseTest(
+          longScript
+            + "; message=$(printf 'change\\n\\nReuse-Justification: runs before the library exists')",
+          0,
+          "justified: runs before the library exists",
+        )
+      ["fails when main is unknown"] =
+        reuseTest("git update-ref -d refs/remotes/origin/main", 1, "git merge-base failed")
+    }
+  }
+  // The same command with the lines that git gives a pre-push hook. HEAD holds a script that must not pass.
+  ["script-reuse-pushed"] = (picked["script-reuse"]) {
+    check = new CommandSpec {
+      command = new Command {
+        argv =
+          List("sh", "-c", #"exec "$@" <pushed"#, "sh")
+            + ((picked["script-reuse"].check as CommandSpec).command as Command).argv
+      }
+      effect = "read"
+    }
+    tests = new {
+      ["checks the one pushed commit"] = pushedTest("row topic", 1, "tasks/new: 30 lines")
+      ["leaves HEAD alone when another commit is pushed"] =
+        pushedTest("row trunk", 0, "ok (no script changed)")
+      ["checks every pushed commit"] = pushedTest("row trunk; row topic", 1, "tasks/new: 30 lines")
+      ["checks nothing when a branch is deleted"] = pushedTest("gone", 0, "ok (no commit pushed)")
+      ["checks the pushed commit beside a deleted branch"] =
+        pushedTest("gone; row topic", 1, "tasks/new: 30 lines")
+      ["fails on other input"] =
+        pushedTest("echo topic", 1, "the input is not what git gives a pre-push hook")
+    }
+  }
   ["bun-check"] = (picked["bun-check"]) {
     tests = new {
       ["check good project"] = new StepTest {

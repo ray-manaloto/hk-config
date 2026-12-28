@@ -1,0 +1,281 @@
+/// The `script-reuse` step: no new one-off scripts, no new copies of shared code.
+///
+/// It compares the commits since the merge base with `origin/main`, so it belongs in `pre-push`. hk serves only `.pkl`
+/// files from a shared repository, which is why the program is a string. It must not contain hk's template marks.
+module raymanaloto.hk.reuse
+
+import "hk:/Config.pkl"
+
+step: Config.Step = new {
+  check = new Config.CommandSpec {
+    command = new Config.Command {
+      // hk prints the command, so the program itself travels in the environment.
+      argv =
+        List("python3", "-I", "-B", "-c", "import os; exec(os.environ['SCRIPT_REUSE_PROGRAM'])")
+    }
+    effect = "read"
+  }
+  env { ["SCRIPT_REUSE_PROGRAM"] = program }
+  stdin = "{{hook_stdin | default(value='')}}" // in pre-push: the commits that git pushes
+}
+
+local program: String =
+  #"""
+  """Fail when the commits since main add a stand-alone script, a copy of a library function or a copied block."""
+  import collections, difflib, functools, json, os, re, subprocess, sys, tempfile
+  from pathlib import Path
+
+  LIBRARY = re.compile(os.environ.get("SCRIPT_REUSE_LIBRARY") or r"(^|/)libs?/")
+  SKIP = re.compile(
+      os.environ.get("SCRIPT_REUSE_SKIP")
+      or r"(^|/)(tests?|fixtures|vendor|third_party|generated|node_modules|docs|openwiki)/"
+  )
+  SUFFIXES = (".sh", ".bash", ".py", ".mjs")
+  MAX_LINES = 25  # code lines a script may have without using a library
+  BLOCK = 6  # equal lines that make a copy
+  TOKENS = 40  # fewer are import blocks and `if __name__` tails
+  SAME = 0.6  # equal share of two functions with one name that makes a copy; other functions score 0.51 or less
+  SHORT = 20  # words; a shorter function is no copy
+  ENTRY = {"main", "usage", "_parser", "build_parser"}
+  IMPORT = re.compile(r"^\s*(?:from ([\w.]+) import (?:\(((?:#.*\n|[^)#])*)|([\w, ]*))|import ([\w., ]+))", re.M)
+  DYNAMIC = re.compile(r"\bimport_module\b|\bimportlib\.util\b|^\s*from \.", re.M)
+  MESSAGE = re.compile(r"\s*(?:(?:echo|printf) [^|(]*|print\(.*)")  # a file named in a message is not used
+  FUNCTION = re.compile(
+      r"^(?:function[ \t]+([\w-]+)[ \t]*(?:\([ \t]*\))?|([A-Za-z_][\w-]*)[ \t]*\([ \t]*\))\s*\{(.*(?:\n(?:[ \t].*)?)*)"
+      r"|^(?:async )?def (\w+)(\(.*(?:\n(?:[ \t)].*)?)*)",
+      re.M,
+  )
+
+
+  def fail(text):
+      sys.exit(f"script-reuse: {text}")
+
+
+  def git(*args, data=None):
+      done = subprocess.run(["git", *args], input=data, capture_output=True, timeout=60)
+      if done.returncode:
+          fail(f"git {args[0]} failed: {done.stderr.decode(errors='replace').strip()}")
+      return done.stdout
+
+
+  def scripts(commit):
+      """{path: text} of every script: a script suffix, or executable with a shebang. Libraries may be only sourced."""
+      entries = []
+      for row in git("ls-tree", "-r", "-z", commit).decode(errors="surrogateescape").split("\0"):
+          meta, _, path = row.partition("\t")
+          named = meta.startswith("100") and path.endswith(SUFFIXES)
+          sourced = meta.startswith("100") and LIBRARY.search(path) and "." not in path.rsplit("/", 1)[-1]
+          if (named or sourced or meta.startswith("100755")) and not SKIP.search(path):
+              entries.append((meta.split()[2], path, named))
+      raw = git("cat-file", "--batch", data="".join(f"{sha}\n" for sha, _, _ in entries).encode())
+      found, at = {}, 0
+      for _, path, named in entries:
+          start = raw.index(b"\n", at) + 1
+          end = start + int(raw[at:start].split()[2])
+          if named or raw.startswith((b"#!", b"# shellcheck "), start):
+              found[path] = raw[start:end].decode(errors="replace")
+          at = end + 1
+      return found
+
+
+  @functools.lru_cache(None)
+  def code(text):
+      return [x for x in text.split("\n") if x.strip() and not x.lstrip().startswith(("#", "//"))]
+
+
+  def imported(body):
+      """The modules that Python code imports, `from a import b` also as `a.b`."""
+      for source, several, members, plain in IMPORT.findall(body.replace("\\\n", " ")):
+          yield from (part.split()[0] for part in plain.split(",") if part.strip())
+          if source:
+              yield source
+              members = re.sub("#.*", "", several) or members
+              yield from (f"{source}.{part.split()[0]}" for part in members.split(",") if part.strip())
+
+
+  def alone(tree):
+      """{path: code lines} of the longer scripts that use no library file. A Python module that can't be run is no script."""
+      library = [path for path in tree if LIBRARY.search(path)]
+      count = collections.Counter(path.rsplit("/", 1)[-1] for path in tree)
+      names, modules = set(), set()
+      for path in library:
+          parts = path.split("/")
+          names.add(parts[-1] if count[parts[-1]] == 1 else "/".join(parts[-2:]))
+          if path.endswith(".py"):
+              parts = path[:-3].removesuffix("/__init__").split("/")
+              modules |= {".".join(parts[at:]) for at in range(len(parts))}
+      modules -= set(getattr(sys, "stdlib_module_names", ()))
+      found = {}
+      for path, text in tree.items():
+          if len(code(text)) <= MAX_LINES or LIBRARY.search(path):
+              continue
+          if path.endswith(".py") and not text.startswith("#!") and "__main__" not in text:
+              continue
+          body = "\n".join(line for line in code(text) if not MESSAGE.fullmatch(line))
+          used = {*re.findall(r"/([\w.-]+)", body), *re.findall(r"(?<![\w.-])(?=([\w.-]+/[\w.-]+))", body)}
+          if names.isdisjoint(used) and modules.isdisjoint(imported(body)) and not DYNAMIC.search(body):
+              found[path] = len(code(text))
+      return found
+
+
+  @functools.lru_cache(None)
+  def functions(text):
+      """{(language, name): its words} of the top-level functions, without comments and docstrings."""
+      found = {}
+      for word, plain, shell_body, name, body in FUNCTION.findall(text):
+          shell = word or plain
+          body = re.sub(r'(?s)""".*?"""', "", re.sub(r"(?m)(^|[ \t])#.*", "", shell_body or body))
+          words = tuple(re.findall(r"\w+|[^\w\s]", body))
+          if len(words) >= SHORT and (shell or name) not in ENTRY:
+              found["shell" if shell else "python", shell or name] = words
+      return found
+
+
+  def home(tree, path, key, words):
+      """The library file that holds this function too: the same name and most of the same words."""
+      for other in sorted(p for p in tree if p != path and LIBRARY.search(p) and key[1] in tree[p]):
+          match = difflib.SequenceMatcher(None, words, functions(tree[other]).get(key, ()), autojunk=False)
+          if match.real_quick_ratio() >= SAME and match.quick_ratio() >= SAME and match.ratio() >= SAME:
+              return other
+      return None
+
+
+  def new_copies(old, new):
+      changed = sorted(path for path in {*old, *new} if old.get(path) != new.get(path))
+      now = {(path, *item) for path in changed for item in functions(new.get(path, "")).items()}
+      before = {(path, *item) for path in changed for item in functions(old.get(path, "")).items()}
+      moved = {(key, words) for path, key, words in before if key not in functions(new.get(path, ""))}
+      for path, key, words in sorted(now - before):
+          if (key, words) in moved:
+              continue
+          library = home(new, path, key, words)
+          was = functions(old.get(path, "")).get(key)
+          if library and not (was and home(old, path, key, was)):
+              yield f"{path}: {key[1]}() is already in {library}"
+
+
+  def named(path, text):
+      """The path under which jscpd knows the language: a script without a suffix gets one from its first line."""
+      if "." in path.rsplit("/", 1)[-1]:
+          return path
+      first = text.split("\n", 1)[0]
+      return path + ("~.py" if re.search("python|uv run", first) else "~.mjs" if re.search("node|bun|deno", first) else "~.sh")
+
+
+  def blocks(tree, before, root):
+      """The copied blocks between two files, by jscpd. `root` holds `before`, so only the difference is written."""
+      root.mkdir(exist_ok=True)
+      for path, text in before.items():
+          if tree.get(path) != text:
+              old = root / named(path, text)
+              old.unlink()
+              for folder in list(old.relative_to(root).parents)[:-1]:
+                  if not any((root / folder).iterdir()):
+                      (root / folder).rmdir()
+      for path, text in tree.items():
+          if before.get(path) != text:
+              new = root / named(path, text)
+              new.parent.mkdir(parents=True, exist_ok=True)
+              new.write_text(text, errors="replace")
+      report = Path(f"{root}.report")
+      command = f"jscpd --mode weak --min-lines {BLOCK} --min-tokens {TOKENS} --reporters json --silent --no-tips"
+      try:
+          done = subprocess.run(
+              [*command.split(), "--no-gitignore", "--output", str(report), "."],
+              cwd=root, capture_output=True, text=True, timeout=120,
+          )
+      except FileNotFoundError:
+          fail("jscpd is missing; install version 5 with mise")
+      if done.returncode:
+          fail(f"jscpd failed: {done.stderr.strip()}")
+      found = []
+      for block in json.loads((report / "jscpd-report.json").read_text())["duplicates"]:
+          sides = [block["firstFile"], block["secondFile"]]
+          spots = [(re.sub(r"~\.(py|mjs|sh)$", "", x["name"]), x["start"], x["end"]) for x in sides]
+          if spots[0][0] != spots[1][0]:
+              found.append((block["lines"], *sorted(spots, key=lambda spot: (spot[0] in before, spot))))
+      return found
+
+
+  @functools.lru_cache(None)
+  def flat(text):
+      """The text without indentation and empty lines."""
+      return "\n".join(["", *(x.strip() for x in text.split("\n") if x.strip()), ""])
+
+
+  def new_blocks(old, new):
+      """Blocks that more files hold than before, when the two files also share more than before or lines that only one had."""
+
+      def shared(found):
+          total = collections.Counter()
+          for lines, one, two in found:
+              total[frozenset((one[0], two[0]))] += lines
+          return total
+
+      def lines_of(tree, path):
+          return set(flat(tree.get(path, "")).split("\n"))
+
+      def holders(tree, texts):
+          return sum(any(text in flat(whole) for text in texts) for whole in tree.values())
+
+      with tempfile.TemporaryDirectory(prefix="script-reuse.") as folder:
+          root = Path(folder) / "tree"
+          before = blocks(old, {}, root)
+          after = blocks(new, old, root)
+      was, now = shared(before), shared(after)
+      for lines, one, two in after:
+          pair = frozenset((one[0], two[0]))
+          texts = {flat("\n".join(new[path].split("\n")[start - 1 : end])) for path, start, end in (one, two)}
+          spread = lines_of(old, one[0]) ^ lines_of(old, two[0])  # lines that only one of the two files held
+          if now[pair] - was[pair] < BLOCK and all(sum(x in spread for x in text.split("\n")) < BLOCK for text in texts):
+              continue
+          if holders(new, texts) > holders(old, texts):
+              yield f"{one[0]}:{one[1]} repeats {lines} lines of {two[0]}:{two[1]}"
+
+
+  def pushed():
+      """The commits to check: what git says it pushes, else the end of hk's range, else HEAD."""
+      rows = [line.split() for line in ("" if sys.stdin.isatty() else sys.stdin.read()).splitlines() if line.strip()]
+      if any(len(row) != 4 for row in rows):
+          fail("the input is not what git gives a pre-push hook")
+      if rows:
+          return sorted({row[1] for row in rows if row[1].strip("0")})
+      return [os.environ.get("HK_TO_REF") or "HEAD"]
+
+
+  def check(tip):
+      tip = git("rev-parse", "--verify", tip + "^{commit}").decode().strip()
+      base = git("merge-base", os.environ.get("SCRIPT_REUSE_BASE") or "origin/main", tip).decode().strip()
+      trailer = "--format=%(trailers:key=Reuse-Justification,valueonly)"
+      reasons = git("log", "--no-show-signature", trailer, f"{base}..{tip}").decode(errors="replace").split()
+      old, new = scripts(base), scripts(tip)
+      renames = git("diff", "--name-status", "-z", "-M", "--diff-filter=R", base, tip)
+      renames = renames.decode(errors="surrogateescape").split("\0")
+      for was, now in zip(renames[1::3], renames[2::3]):
+          if was in old:
+              old[now] = old.pop(was)
+      if old == new:
+          return print("script-reuse: ok (no script changed)")
+      known = alone(old)
+      problems = [
+          f"{path}: {count} lines of code that use no library file (limit {MAX_LINES})"
+          for path, count in sorted(alone(new).items())
+          if path not in known
+      ]
+      problems += [*new_copies(old, new), *new_blocks(old, new)]
+      for problem in problems:
+          print(f"script-reuse: {problem}", file=sys.stderr)
+      if problems and not reasons:
+          fail(
+              "remove it, let a check, an hk builtin or an existing tool do it, or call the library function. "
+              "With a good reason, add `Reuse-Justification: <reason>` to the last paragraph of a commit message."
+          )
+      print(f"script-reuse: ok ({'justified: ' + ' '.join(reasons) if problems else 'no new copy or stand-alone script'})")
+
+
+  commits = pushed()
+  for commit in commits:
+      check(commit)
+  if not commits:
+      print("script-reuse: ok (no commit pushed)")
+  """#
