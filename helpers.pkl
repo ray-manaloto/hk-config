@@ -75,7 +75,7 @@ clangTidyConfig: String =
     -readability-use-std-min-max
   WarningsAsErrors: '*'
   HeaderFilterRegex: '(^|/)(include|src|modules)/'
-  ExcludeHeaderFilterRegex: '(^|/)(build|vcpkg_installed)/'
+  ExcludeHeaderFilterRegex: '(^|/)(vcpkg_installed|_deps|CMakeFiles)/'
   CheckOptions:
     - key: misc-const-correctness.AnalyzeValues
       value: 'true'
@@ -574,10 +574,32 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
                   *) set -- "$@" "$f" ;;
                 esac
               done
+              if [ -L .clang-tidy ] && [ ! -f .clang-tidy ]; then
+                printf "clang-tidy: .clang-tidy is a dangling symlink\n" >&2
+                exit 1
+              fi
+              if [ -e .clang-tidy ] && [ ! -r .clang-tidy ]; then
+                printf "clang-tidy: cannot read .clang-tidy\n" >&2
+                exit 1
+              fi
               if [ -f .clang-tidy ]; then
                 exec clang-tidy --quiet -p "$db" "$@"
               else
-                exec clang-tidy --quiet -p "$db" --config="$HK_CLANG_TIDY_CONFIG" "$@"
+                ere_escape() {
+                  jq -rn --arg s "$1" "$HK_ERE_JQ"
+                }
+                phys_root=$(pwd -P)
+                log_root=$(pwd -L 2>/dev/null || printf "%s" "$phys_root")
+                phys_esc=$(ere_escape "$phys_root")
+                root_prefix="^$phys_esc/|^"
+                if [ "$log_root" != "$phys_root" ]; then
+                  log_esc=$(ere_escape "$log_root")
+                  root_prefix="^$log_esc/|$root_prefix"
+                fi
+                exec clang-tidy --quiet -p "$db" --config="$HK_CLANG_TIDY_CONFIG" \
+                  --header-filter="($root_prefix)(include|src|modules)/" \
+                  --exclude-header-filter="($root_prefix)(build|vcpkg_installed|_deps|CMakeFiles)/" \
+                  "$@"
               fi
               ' sh {{files}}
               """#
@@ -585,12 +607,13 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
           }
           env {
             ["HK_CLANG_TIDY_CONFIG"] = clangTidyConfig
+            ["HK_ERE_JQ"] = #"$s | gsub("(?<c>[\\\\.^$*+?()\\[\\]{}|])"; "\\\(.c)")"#
           }
           tests = new {
             local const makeCompDb =
               #"""
               dir=$(pwd -P)
-              printf '[{"directory":"%s","command":"clang++ -std=c++26 -fno-exceptions -I%s/include -I%s/vcpkg_installed/include -c src/sample.cpp","file":"%s/src/sample.cpp"}]\n' "$dir" "$dir" "$dir" "$dir" > compile_commands.json
+              printf '[{"directory":"%s","command":"clang++ -std=c++26 -fno-exceptions -I%s/include -I%s/vcpkg_installed/include -I%s/build/generated -c src/sample.cpp","file":"%s/src/sample.cpp"}]\n' "$dir" "$dir" "$dir" "$dir" "$dir" > compile_commands.json
               """#
             ["fails clearly when compile_commands.json is missing"] = new Config.StepTest {
               tmpdir = true
@@ -625,6 +648,16 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
                 stderr = "build/missing/compile_commands.json not found"
               }
             }
+            ["fails closed when root .clang-tidy is a dangling symlink"] = new Config.StepTest {
+              tmpdir = true
+              files = List("src/sample.cpp")
+              before = makeCompDb + "\nln -s missing-clang-tidy .clang-tidy\n"
+              write { ["src/sample.cpp"] = "int main() { return 0; }\n" }
+              expect {
+                code = 1
+                stderr = "dangling symlink"
+              }
+            }
             ["rejects modernize-use-nullptr violation with compile_commands.json"] = new Config
               .StepTest {
               tmpdir = true
@@ -653,7 +686,7 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
                 }
               }
             }
-            ["checks project headers while excluding vcpkg_installed headers"] = new Config.StepTest {
+            ["checks project headers with absolute include paths"] = new Config.StepTest {
               tmpdir = true
               files = List("src/sample.cpp")
               before = makeCompDb
@@ -664,17 +697,10 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
                   inline int* bad_hdr() { return 0; }
 
                   """
-                ["vcpkg_installed/include/third_party.hpp"] =
-                  """
-                  #pragma once
-                  inline int* tp_hdr() { return 0; }
-
-                  """
                 ["src/sample.cpp"] =
                   """
                   #include "bad.hpp"
-                  #include "third_party.hpp"
-                  int main() { return bad_hdr() == nullptr && tp_hdr() == nullptr ? 0 : 1; }
+                  int main() { return bad_hdr() == nullptr ? 0 : 1; }
 
                   """
               }
@@ -690,6 +716,40 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
                   }
                 }
               }
+            }
+            ["excludes vcpkg_installed and repo build headers"] = new Config.StepTest {
+              tmpdir = true
+              files = List("src/sample.cpp")
+              before = makeCompDb
+              write {
+                ["include/good.hpp"] =
+                  """
+                  #pragma once
+                  inline int* good_hdr() { return nullptr; }
+
+                  """
+                ["vcpkg_installed/include/third_party.hpp"] =
+                  """
+                  #pragma once
+                  inline int* tp_hdr() { return 0; }
+
+                  """
+                ["build/generated/gen.hpp"] =
+                  """
+                  #pragma once
+                  inline int* gen_hdr() { return 0; }
+
+                  """
+                ["src/sample.cpp"] =
+                  """
+                  #include "good.hpp"
+                  #include "third_party.hpp"
+                  #include "gen.hpp"
+                  int main() { return good_hdr() == nullptr && tp_hdr() == nullptr && gen_hdr() == nullptr ? 0 : 1; }
+
+                  """
+              }
+              expect { code = 0 }
             }
             ["accepts clean C++26 translation unit with compile_commands.json"] = new Config
               .StepTest {
@@ -853,16 +913,16 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
               check_config_obj() {
                 src="$1"
                 obj_filter="$2"
-                if ! jq -e "$obj_filter | type == \"object\"" -- "$src" >/dev/null 2>&1; then
+                if ! jq -s -e "length == 1 and (.[0] | $obj_filter | type == \"object\")" -- "$src" >/dev/null 2>&1; then
                   printf "vcpkg-baseline: %s has invalid vcpkg configuration object\n" "$src" >&2
                   return 1
                 fi
-                if ! jq -e "$obj_filter | ((has(\"default-registry\") | not) or (.\"default-registry\" == null) or ((.\"default-registry\" | type == \"object\") and (.\"default-registry\".kind | type == \"string\" and length > 0) and ((.\"default-registry\".kind == \"filesystem\") or (.\"default-registry\".baseline | type == \"string\" and test(\"\\\\A[0-9a-f]{40}\\\\z\")))))" -- "$src" >/dev/null 2>&1; then
-                  printf "vcpkg-baseline: %s default-registry must be an object with kind and (unless filesystem) a 40-hex baseline\n" "$src" >&2
+                if ! jq -s -e "length == 1 and (.[0] | $obj_filter | ((has(\"default-registry\") | not) or (.\"default-registry\" == null) or ((.\"default-registry\" | type == \"object\") and (.\"default-registry\".kind | IN(\"builtin\", \"git\", \"filesystem\", \"artifact\")) and ((.\"default-registry\".kind | IN(\"filesystem\", \"artifact\")) or (.\"default-registry\".baseline | type == \"string\" and test(\"\\\\A[0-9a-f]{40}\\\\z\"))))))" -- "$src" >/dev/null 2>&1; then
+                  printf "vcpkg-baseline: %s default-registry must be an object with known kind and (unless filesystem/artifact) a 40-hex baseline\n" "$src" >&2
                   return 1
                 fi
-                if ! jq -e "$obj_filter | ((has(\"registries\") | not) or (.registries == null) or ((.registries | type == \"array\") and all(.registries[]; type == \"object\" and (.kind | type == \"string\" and length > 0) and (((.kind != \"git\") and (.kind != \"builtin\")) or (.baseline | type == \"string\" and test(\"\\\\A[0-9a-f]{40}\\\\z\"))))))" -- "$src" >/dev/null 2>&1; then
-                  printf "vcpkg-baseline: %s registries must be an array of objects with 40-hex baselines on git/builtin entries\n" "$src" >&2
+                if ! jq -s -e "length == 1 and (.[0] | $obj_filter | ((has(\"registries\") | not) or (.registries == null) or ((.registries | type == \"array\") and all(.registries[]; type == \"object\" and (.kind | IN(\"builtin\", \"git\", \"filesystem\", \"artifact\")) and ((.kind | IN(\"filesystem\", \"artifact\")) or (.baseline | type == \"string\" and test(\"\\\\A[0-9a-f]{40}\\\\z\")))))))" -- "$src" >/dev/null 2>&1; then
+                  printf "vcpkg-baseline: %s registries must be an array of objects with known kinds and 40-hex baselines on git/builtin entries\n" "$src" >&2
                   return 1
                 fi
                 return 0
@@ -874,7 +934,7 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
                   status=1
                   continue
                 fi
-                if ! jq -e "type == \"object\"" -- "$f" >/dev/null 2>&1; then
+                if ! jq -s -e "length == 1 and (.[0] | type == \"object\")" -- "$f" >/dev/null 2>&1; then
                   printf "vcpkg-baseline: %s is not a valid JSON object\n" "$f" >&2
                   status=1
                   continue
@@ -906,7 +966,7 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
                 if [ "$dep_count" -gt 0 ] && [ "$has_bl" != "true" ]; then
                   has_cfg_bl=false
                   sibling="$(dirname -- "$f")/vcpkg-configuration.json"
-                  if [ -e "$sibling" ]; then
+                  if [ -e "$sibling" ] || [ -L "$sibling" ]; then
                     if [ ! -f "$sibling" ] || [ ! -r "$sibling" ]; then
                       printf "vcpkg-baseline: cannot read sibling %s\n" "$sibling" >&2
                       status=1
@@ -991,6 +1051,29 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
                 stderr = "registries must be an array of objects"
               }
             }
+            ["rejects unknown registry kind without allowlist match"] = new Config.StepTest {
+              tmpdir = true
+              files = List("vcpkg-configuration.json")
+              write {
+                ["vcpkg-configuration.json"] =
+                  "{\"registries\": [{\"kind\": \"Git\", \"repository\": \"https://example.com\"}]}\n"
+              }
+              expect {
+                code = 1
+                stderr = "registries must be an array of objects"
+              }
+            }
+            ["rejects multi-document JSON stream"] = new Config.StepTest {
+              tmpdir = true
+              files = List("vcpkg-configuration.json")
+              write {
+                ["vcpkg-configuration.json"] = "{\"default-registry\": \"bogus\"}\n{}\n"
+              }
+              expect {
+                code = 1
+                stderr = "not a valid JSON object"
+              }
+            }
             ["fails closed when sibling vcpkg-configuration.json is invalid"] = new Config.StepTest {
               tmpdir = true
               files = List("vcpkg.json")
@@ -1002,6 +1085,20 @@ function lintSteps(): Mapping<String, Config.Step | Config.Group> =
               expect {
                 code = 1
                 stderr = "invalid vcpkg configuration object"
+              }
+            }
+            ["fails closed when sibling vcpkg-configuration.json is a dangling symlink"] = new Config
+              .StepTest {
+              tmpdir = true
+              files = List("vcpkg.json")
+              before = "ln -s missing-config.json vcpkg-configuration.json"
+              write {
+                ["vcpkg.json"] =
+                  "{\"name\": \"demo\", \"dependencies\": [\"ut\"], \"vcpkg-configuration\": {\"default-registry\": {\"kind\": \"builtin\", \"baseline\": \"245d37306671ea67d8f313081a81aae8079f8916\"}}}\n"
+              }
+              expect {
+                code = 1
+                stderr = "cannot read sibling"
               }
             }
             ["rejects invalid JSON in vcpkg.json"] = new Config.StepTest {
