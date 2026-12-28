@@ -16,6 +16,14 @@ local const picked =
     "bun-check"
     "gh-actions-lock"
     "script-reuse"
+    "clang-format"
+    "clang-format-config"
+    "clang-tidy"
+    "cppcheck"
+    "gersemi"
+    "vcpkg-baseline"
+    "osv-scanner"
+    "vcpkg-osv"
   })
 
 /// A repository whose main holds a library; `change` then commits to a branch.

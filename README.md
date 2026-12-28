@@ -82,6 +82,9 @@ helpers.pick(new Listing {
 | `shell` | `shfmt`, `shellcheck` |
 | `rust` | `clippy`, `rustfmt`, `cargo-deny` |
 | `bun` | `bun-fmt`, `bun-check`, `bun-test` |
+| `cpp` | `clang-format`, `clang-format-config`, `clang-tidy`, `cppcheck` |
+| `cmake` | `gersemi` |
+| `vcpkg-security` | `vcpkg-baseline`, `osv-scanner`, `vcpkg-osv` |
 | `tombi` | `tombi`, `tombi-format` |
 | `rumdl` | `rumdl`, `rumdl-format` |
 | `yaml` | `yamllint`, `yamlfmt` |
@@ -109,6 +112,14 @@ All pickable step keys and the **mise tools** to install for each (`hk install -
 | `bun-fmt` | `bun` |
 | `bun-check` | `bun` |
 | `bun-test` | `bun` |
+| `clang-format` | environment LLVM 23 (`clang-format`) |
+| `clang-format-config` | `cmp` (POSIX) |
+| `clang-tidy` | environment LLVM 23 (`clang-tidy`), `jq` |
+| `cppcheck` | environment `cppcheck` (Tier 2, report-only) |
+| `gersemi` | `pypi:gersemi` |
+| `vcpkg-baseline` | `jq` |
+| `osv-scanner` | `osv-scanner` |
+| `vcpkg-osv` | `osv-scanner` (Tier 2, report-only) |
 | `mise-fmt` | `mise` |
 | `mise-tasks` | `mise` |
 | `hk-validate` | `hk` |
@@ -143,6 +154,45 @@ All pickable step keys and the **mise tools** to install for each (`hk install -
 | `script-reuse` | `jscpd` (and `python3` 3.9 or newer) |
 
 Step options, override reasons, and CLI flags live in [`helpers.pkl`](helpers.pkl).
+
+### C++, CMake, and vcpkg security (`cpp`, `cmake`, `vcpkg-security`)
+
+- **Shared `.clang-format` with zero drift:** The single canonical style lives in
+  [`.clang-format`](.clang-format) (`BasedOnStyle: Google` + `DerivePointerAlignment: false`).
+  `clang-format` passes `--style={BasedOnStyle: Google, DerivePointerAlignment: false}` directly
+  using the environment's LLVM 23 `clang-format` (never a per-repo `uv` venv), so consumer repos
+  do not need a local `.clang-format` copy. If a repository keeps a `.clang-format` or
+  `_clang-format` (for example for external IDE contributors), `clang-format-config` verifies it
+  matches the canonical file byte-for-byte and fails on any drift.
+- **`clang-tidy` requires a compile database:** `clang-tidy` runs the environment's LLVM 23
+  `clang-tidy` against `compile_commands.json` (checked in order: `$CLANG_TIDY_BUILD_DIR`,
+  `./compile_commands.json`, `build/clang23-debug/`, `build/debug/`, `build/`). It watches both
+  sources and headers: source-only edits check the changed translation units directly, while
+  header edits expand to the project's translation units from `compile_commands.json` so
+  header-only changes are never skipped. When no compile database exists or the file is
+  empty/invalid JSON, the step fails closed with a clear message and never passes silently. When
+  a repository has no root `.clang-tidy`, the step applies the shared modern C++26, low-level,
+  `-fno-exceptions` profile in [`.clang-tidy`](.clang-tidy) (checking project headers via
+  `HeaderFilterRegex` while excluding `build/` and `vcpkg_installed/` via
+  `ExcludeHeaderFilterRegex`).
+- **`vcpkg-baseline` pins all dependencies:** `vcpkg-baseline` validates both root `dependencies`
+  and `features.*.dependencies` across `vcpkg.json` and `vcpkg-configuration.json`, accepting
+  `default-registry: null` when pinned `registries` (`packages` exact or prefix `*` patterns)
+  cover every external dependency and failing closed on uncovered or unpinned entries.
+- **Offline vs live step tests:** `mise run test` (`tests/hk.pkl`) is offline-safe; live
+  `api.osv.dev` SPDX CVE detection runs via `mise run test:online` (`tests/online.pkl`).
+- **Tier 1 vs Tier 2 (`cs:D19`):** `clang-format`, `clang-format-config`, `clang-tidy`,
+  `gersemi`, `vcpkg-baseline`, and `osv-scanner` are Tier 1 (fail the hook). `cppcheck` and
+  `vcpkg-osv` set `allow_failure = true` (Tier 2, report-only): `cppcheck 2.21` lacks C++20/26
+  module and P2996 reflection parsing, and `osv-scanner 2.8.1` lacks a `vcpkg.json` extractor
+  (`google/osv-scalibr#1003`). `vcpkg-osv` intentionally omits `--allow-no-lockfiles` so it never
+  passes silently and is ready to promote to Tier 1 once upstream adds `vcpkg.json` extraction.
+- **CMake formatting (`gersemi`):** `cmake` uses `gersemi` (`0.30+`, Rust-core wheels) instead of
+  `cmakefmt` because `cmakefmt 2.4.0` misformats real `cpp-core` and `shipkit` CMake files
+  (corrupting aligned option-table comments, exploding boolean `if(...)` expressions to one token
+  per line with mismatched parenthesized indentation, and splitting `COMMAND` flags). `ports/**`
+  is excluded by default to preserve vcpkg overlay port ABI hashes.
+- **No `cpplint`:** Retired in favor of `clang-format` + `clang-tidy`.
 
 ### GitHub Actions linting
 
@@ -285,6 +335,8 @@ the installed hk, so updating hk (for example the mise pin) updates it.
 | `presets.pkl` | `min_hk_version` (no hooks) |
 | `helpers.pkl` | `lintSteps()`, `pick()`, `standardHooks()` |
 | `reuse.pkl` | the `script-reuse` step |
+| `.clang-format` | Canonical shared C++ formatting style |
+| `.clang-tidy` | Canonical shared C++26 low-level `-fno-exceptions` tidy profile |
 | `hk.pkl` | In-repo dogfood |
 
 ## License
