@@ -13,10 +13,10 @@ permissions: {}
 jobs:
   review:
     name: AI PR Review
-    # Update PRs are reviewed once, when they open: their bot rebuilds the branch many times a day.
-    if: >-
+    if: >- # Only the upgrade bot's own update PRs skip repeat reviews.
       ${{ !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository &&
-      !(github.event.action == 'synchronize' && startsWith(github.event.pull_request.head.ref, 'mise/upgrade-')) }}
+      !(github.event.action == 'synchronize' && startsWith(github.event.pull_request.head.ref, 'mise/upgrade-') &&
+        github.event.pull_request.user.login == 'ray-manaloto-mise-upgrade[bot]') }}
     concurrency: # a new push replaces the review of the old one
       group: ai-pr-review-${{ github.event.pull_request.number }}
       cancel-in-progress: true
