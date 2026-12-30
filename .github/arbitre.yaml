@@ -1,0 +1,19 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/jdx/arbitre/v3.2.0/schema/arbitre-config.json
+# Pinact and ghalint cannot restrict this exception to one caller.
+# Reject every other use, including a different ref in the same job.
+rules:
+  forbidden-uses:
+    deny:
+      - ray-manaloto/dotfiles-v2/.github/workflows/ai-pr-agent.yml
+ignores:
+  - rule: forbidden-uses
+    file: .github/workflows/ai-pr.yml
+    job: review
+    uses: ray-manaloto/dotfiles-v2/.github/workflows/ai-pr-agent.yml@main
+    reason: "Anthropic's sign-in rule requires @main on line 29 (D343)."
+    expires: "2027-12-31"
+paths:
+  .github/workflows/ai-pr.yml:
+    # The remote review job reads this optional secret in its environment (line 32, D343).
+    ignore:
+      - '^secret "OPENAI_REVIEW_API_KEY" is passed to a reusable workflow '
