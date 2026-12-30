@@ -6,14 +6,9 @@ rules:
     deny:
       - ray-manaloto/dotfiles-v2/.github/workflows/ai-pr-agent.yml
 ignores:
-  - rule: forbidden-uses
+  - rule: [forbidden-uses, secrets-outside-env]
     file: .github/workflows/ai-pr.yml
     job: review
     uses: ray-manaloto/dotfiles-v2/.github/workflows/ai-pr-agent.yml@main
-    reason: "Anthropic's sign-in rule requires @main on line 29 (D343)."
+    reason: "D343 requires @main on line 29. The called job reads the optional key on line 32 in its environment."
     expires: "2027-12-31"
-paths:
-  .github/workflows/ai-pr.yml:
-    # The remote review job reads this optional secret in its environment (line 32, D343).
-    ignore:
-      - '^secret "OPENAI_REVIEW_API_KEY" is passed to a reusable workflow '
