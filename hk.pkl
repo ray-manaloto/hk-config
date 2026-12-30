@@ -15,11 +15,11 @@ local picked =
 
 steps = (picked) {
   ["ai-pr-caller"] = new Step {
-    // Bind the lint exceptions to the exact project-caller.yml from dotfiles-v2@61889d36.
+    // Bind the lint exceptions to the reviewed caller, including the upgrade bot check.
     check =
       #"""
       echo 'D343 allows @main and one optional secret in ai-pr.yml at lines 29 and 32 through 2027-12-31.'
-      test "$(git hash-object --no-filters .github/workflows/ai-pr.yml)" = 0006fb5e043c2dd2ad5e7ebd039ab1e850cf0f52
+      test "$(git hash-object --no-filters .github/workflows/ai-pr.yml)" = 51b13bf2a19a1323302075c066e5170b9e6d2bfa
       """#
   }
   ["hk-validate"] = (picked["hk-validate"]) {
