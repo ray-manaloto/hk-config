@@ -21,7 +21,7 @@ lychee = "0.24.2"
 osv-scanner = "2.8.1"
 python = "3.15.3"
 uv = "0.14.0"
-"pypi:gersemi" = { version = "0.30.0", python = "3.15" }
+"pypi:gersemi" = { version = "0.30.3", python = "3.15" }
 # required for npm:semantic-release
 node = "26.15.1"
 "npm:semantic-release" = "26.0.3"
